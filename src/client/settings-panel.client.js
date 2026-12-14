@@ -612,6 +612,31 @@ function (require) {
    * expand state) and never throws on a bad payload: the admin panel above it
    * must keep working even when this endpoint is missing or forbidden.
    */
+  /**
+   * Show one account's sessions the way the app itself does: switch the main
+   * view to that account's provisioned workspace, so the sidebar renders its
+   * own (titled, openable) session list instead of synthetic rows.
+   */
+  function makeWorkspaceSwitch(ctx, t, setNotice) {
+    return function (workspaceId) {
+      var workspace = ctx !== null && ctx !== undefined && typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined
+      if (workspace === null || workspace === undefined || typeof workspace.openWorkspace !== 'function') {
+        setNotice({ kind: 'error', text: t('sessions.noWorkspace') })
+        return
+      }
+      try {
+        var result = workspace.openWorkspace(workspaceId)
+        if (result !== null && result !== undefined && typeof result.catch === 'function') {
+          result.catch(function (err) {
+            setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+          })
+        }
+      } catch (err) {
+        setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+      }
+    }
+  }
+
   function SessionsByUser(props) {
     var t = props.t
     var ctx = props.ctx
@@ -638,6 +663,7 @@ function (require) {
       })
     }, [])
     useEffect(function () { refresh() }, [refresh])
+    var switchWorkspace = makeWorkspaceSwitch(ctx, t, setNotice)
 
     var copySessionId = function (sessionId) {
       var clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
@@ -716,6 +742,13 @@ function (require) {
           Badge(roleTone(user.role), 'sessions.role.' + user.role, t),
           h('span', { className: 'dshlu-usermeta' }, t('sessions.count').replace('{n}', String(user.sessions.length))),
           h('span', { className: 'dshlu-userchevron', 'aria-hidden': 'true' }, open ? '−' : '+')),
+        user.workspaceId === undefined ? null : h('div', { className: 'dshlu-useractions' },
+          h(Button, {
+            variant: 'ghost',
+            size: 'sm',
+            'data-workspace-switch': user.username,
+            onClick: function () { switchWorkspace(user.workspaceId) },
+          }, t('sessions.view'))),
         body)
     }
 

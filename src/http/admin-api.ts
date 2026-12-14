@@ -54,6 +54,8 @@ export interface AdminDeps {
   ownership?: OwnershipIndex
   /** Lazy live session-list source for the user-sessions view. Optional for back-compat. */
   sessionSource?: () => SessionListSource | undefined
+  /** username → that account's provisioned default workspace. Optional. */
+  workspacesByUser?: () => ReadonlyArray<{ username: string, workspaceId: string, path: string }>
   /** Fired after every mutation that changes accounts, so the role cache follows it. */
   onAccountsChanged?: () => void | Promise<void>
 }
@@ -320,7 +322,15 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
         else list.push(entry)
       }
     }
-    const users: Array<{ username: string; role: Role; sessions: UserSessionEntry[] }> = []
+    // Each account's provisioned default workspace, so the panel can switch the
+    // sidebar to that account's view instead of fabricating a session list.
+    let workspaceOf = new Map<string, { workspaceId: string, path: string }>()
+    try {
+      for (const entry of deps.workspacesByUser?.() ?? []) {
+        workspaceOf.set(entry.username, { workspaceId: entry.workspaceId, path: entry.path })
+      }
+    } catch { workspaceOf = new Map() }
+    const users: Array<{ username: string; role: Role; sessions: UserSessionEntry[]; workspaceId?: string; workspacePath?: string }> = []
     for (const record of records) {
       if (!scope.all && !scope.sees(record.username)) continue
       const role = roles === undefined
@@ -328,7 +338,13 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
         : roles.roleOf(record.username, record.isAdmin)
       const sessions = sessionsByOwner.get(record.username) ?? []
       sessions.sort((a, b) => b.updatedAt - a.updatedAt)
-      users.push({ username: record.username, role, sessions })
+      const workspace = workspaceOf.get(record.username)
+      users.push({
+        username: record.username,
+        role,
+        sessions,
+        ...(workspace === undefined ? {} : { workspaceId: workspace.workspaceId, workspacePath: workspace.path }),
+      })
     }
     return sendJson(res, 200, { ok: true, complete: ownership !== undefined && probe.complete, users })
   } }

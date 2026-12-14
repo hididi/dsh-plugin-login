@@ -302,6 +302,22 @@ export function apply(ctx: Context, config: Config): void {
     ownership,
     sessionSource: () => createHostSessionSource(ctx),
     onAccountsChanged: refreshRoles,
+    // Each account's default workspace is <workspaceRoot>/<username>; the panel
+    // uses its id to switch the sidebar to that account's sessions.
+    workspacesByUser: () => {
+      const registry = tryGetService<WorkspaceRegistryLike & { list?: () => ReadonlyArray<{ workspaceId?: string, id?: string, path?: string }> }>(ctx, 'workspaceRegistry')
+      const prefix = workspaceRoot.endsWith('/') ? workspaceRoot : `${workspaceRoot}/`
+      const rows: Array<{ username: string, workspaceId: string, path: string }> = []
+      for (const workspace of registry?.list?.() ?? []) {
+        const path = typeof workspace.path === 'string' ? workspace.path : ''
+        const id = workspace.workspaceId ?? workspace.id
+        if (typeof id !== 'string' || id === '' || !path.startsWith(prefix)) continue
+        const rest = path.slice(prefix.length)
+        if (rest === '' || rest.includes('/')) continue
+        rows.push({ username: rest, workspaceId: id, path })
+      }
+      return rows
+    },
   })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)
   }

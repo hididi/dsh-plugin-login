@@ -3260,13 +3260,27 @@ function createAdminRoutes(deps) {
         else list.push(entry);
       }
     }
+    let workspaceOf = /* @__PURE__ */ new Map();
+    try {
+      for (const entry of deps.workspacesByUser?.() ?? []) {
+        workspaceOf.set(entry.username, { workspaceId: entry.workspaceId, path: entry.path });
+      }
+    } catch {
+      workspaceOf = /* @__PURE__ */ new Map();
+    }
     const users = [];
     for (const record of records) {
       if (!scope.all && !scope.sees(record.username)) continue;
       const role = roles === void 0 ? record.isAdmin ? "admin" : "user" : roles.roleOf(record.username, record.isAdmin);
       const sessions = sessionsByOwner.get(record.username) ?? [];
       sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-      users.push({ username: record.username, role, sessions });
+      const workspace = workspaceOf.get(record.username);
+      users.push({
+        username: record.username,
+        role,
+        sessions,
+        ...workspace === void 0 ? {} : { workspaceId: workspace.workspaceId, workspacePath: workspace.path }
+      });
     }
     return sendJson(res, 200, { ok: true, complete: ownership !== void 0 && probe.complete, users });
   } };
@@ -4141,7 +4155,23 @@ function apply(ctx, config) {
     roles,
     ownership,
     sessionSource: () => createHostSessionSource(ctx),
-    onAccountsChanged: refreshRoles
+    onAccountsChanged: refreshRoles,
+    // Each account's default workspace is <workspaceRoot>/<username>; the panel
+    // uses its id to switch the sidebar to that account's sessions.
+    workspacesByUser: () => {
+      const registry = tryGetService(ctx, "workspaceRegistry");
+      const prefix = workspaceRoot.endsWith("/") ? workspaceRoot : `${workspaceRoot}/`;
+      const rows = [];
+      for (const workspace of registry?.list?.() ?? []) {
+        const path = typeof workspace.path === "string" ? workspace.path : "";
+        const id = workspace.workspaceId ?? workspace.id;
+        if (typeof id !== "string" || id === "" || !path.startsWith(prefix)) continue;
+        const rest = path.slice(prefix.length);
+        if (rest === "" || rest.includes("/")) continue;
+        rows.push({ username: rest, workspaceId: id, path });
+      }
+      return rows;
+    }
   })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: "anonymous" }), `dsh-login: ${route.path}`);
   }

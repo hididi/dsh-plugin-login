@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { provideWebRuntime } from '../src/seam/web-runtime.ts'
+import { advertisedWebUrl, provideWebRuntime } from '../src/seam/web-runtime.ts'
 
 /**
- * Contract tests for the `webApp` provide dsh-login added in the
- * DSH 0.2.1-alpha.3 adaptation: with the web-runtime row disabled,
- * dsh-login becomes the only provider of `webApp`, which the new
- * harness-dev-context row reads for its `app:web-surface` context line.
+ * Contract tests for the advertised web URL. dsh-login used to provide the
+ * `webApp` service for the harness-dev-context row, but DSH 0.3.0 moved that
+ * service into the `web-app` bundle row and a second provide aborted the whole
+ * plugin — so the URL helper is tested directly and `webApp` is left alone.
  *
  * These run against a fake context so both the alpha.3 shape
  * (`webServer.getOrigin()`) and the older/manual fallback spellings are
@@ -35,24 +35,20 @@ function fakeCtx(webServer: unknown): { ctx: Context; provides: RecordedProvide[
   return { ctx: ctx as unknown as Context, provides }
 }
 
-function webAppOf(ctx: Context): { getAdvertisedUrl: () => string } {
-  return (ctx as unknown as { webApp: { getAdvertisedUrl: () => string } }).webApp
-}
-
 describe('provideWebRuntime webApp takeover (DSH 0.2.1-alpha.3)', () => {
-  it('provides webApp alongside webRuntime', () => {
+  it('provides webRuntime but never webApp (DSH 0.3.0 owns that service)', () => {
     const { ctx, provides } = fakeCtx({ host: '127.0.0.1', port: 13080 })
     provideWebRuntime(ctx, [])
     const names = provides.map(p => p.name)
     expect(names).toContain('webRuntime')
-    expect(names).toContain('webApp')
-    expect(typeof webAppOf(ctx).getAdvertisedUrl).toBe('function')
+    expect(names).not.toContain('webApp')
+    expect(typeof advertisedWebUrl(ctx)).toBe('string')
   })
 
   it('prefers webServer.getOrigin() when the harness exposes it (alpha.3+)', () => {
     const { ctx } = fakeCtx({ host: '127.0.0.1', port: 13080, getOrigin: () => 'http://127.0.0.1:13080' })
     provideWebRuntime(ctx, [])
-    expect(webAppOf(ctx).getAdvertisedUrl()).toBe('http://127.0.0.1:13080')
+    expect(advertisedWebUrl(ctx)).toBe('http://127.0.0.1:13080')
   })
 
   it('falls back to the manual formation when getOrigin throws (pre-bind / zone-id bind)', () => {
@@ -62,18 +58,18 @@ describe('provideWebRuntime webApp takeover (DSH 0.2.1-alpha.3)', () => {
       getOrigin: () => { throw new Error('webserver: origin read before the listener bound a port') },
     })
     provideWebRuntime(ctx, [])
-    expect(webAppOf(ctx).getAdvertisedUrl()).toBe('http://127.0.0.1:13080')
+    expect(advertisedWebUrl(ctx)).toBe('http://127.0.0.1:13080')
   })
 
   it('falls back to the manual formation when getOrigin is absent (pre-alpha.3 harness)', () => {
     const { ctx } = fakeCtx({ host: '192.168.1.10', port: 13080 })
     provideWebRuntime(ctx, [])
-    expect(webAppOf(ctx).getAdvertisedUrl()).toBe('http://192.168.1.10:13080')
+    expect(advertisedWebUrl(ctx)).toBe('http://192.168.1.10:13080')
   })
 
   it('spells a wildcard bind as loopback, like the `dsh web:` print line', () => {
     const { ctx } = fakeCtx({ host: '0.0.0.0', port: 13080 })
     provideWebRuntime(ctx, [])
-    expect(webAppOf(ctx).getAdvertisedUrl()).toBe('http://127.0.0.1:13080')
+    expect(advertisedWebUrl(ctx)).toBe('http://127.0.0.1:13080')
   })
 })

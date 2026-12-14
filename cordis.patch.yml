@@ -32,10 +32,6 @@
         password: DSH_LOGIN_PASSWORD
         # distIndex: '' resolves @deepseek-ai/dsh-web-frontend/dist automatically.
         sessionTtl: 604800
-        takeOverWebRuntime: true
+        takeOverWebRuntime: false
         enabled: true
 
-# The web-runtime row's fallback claim conflicts with dsh-login's gateway;
-# dsh-login re-provides webRuntime, so disabling it is safe.
-- id: web-runtime
-  disabled: true

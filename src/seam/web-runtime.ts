@@ -88,7 +88,7 @@ function printWebUrl(ctx: Context, runtime: WebRuntimeValues): void {
  * versions and for a pre-bind read (getOrigin throws before the listener
  * binds a port).
  */
-function advertisedUrl(ctx: Context): string {
+export function advertisedWebUrl(ctx: Context): string {
   const webServer = ctx.get('webServer')
   if (webServer === undefined) return ''
   const origin = webServer as { getOrigin?: () => string }

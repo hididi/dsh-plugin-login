@@ -72,6 +72,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
+import { appendFileSync } from 'node:fs'
 import { extractSessionToken } from '../lib/auth.ts'
 import type { SessionStore } from '../state/session.ts'
 import type { OwnershipIndex } from '../state/ownership.ts'
@@ -477,6 +478,7 @@ async function clampDirectoryRequest(deps: ApiBridgeAuthDeps, request: IncomingM
     }
   } catch { return }
   const original = Buffer.concat(chunks)
+  try { appendFileSync('/tmp/dsh-clamp.log', `endpoint=${String(endpoint)} len=${String(original.length)} root=${root} body=${original.toString('utf8').slice(0, 160)}\n`) } catch {}
   if (oversized) { replayRequestBody(request, original); return }
   let parsed: unknown
   try { parsed = JSON.parse(original.toString('utf8')) } catch { replayRequestBody(request, original); return }

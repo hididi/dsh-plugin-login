@@ -2347,6 +2347,7 @@ function createWebIdentity(ctx, store, options = {}) {
 
 // src/seam/api-bridge-auth.ts
 import { Readable } from "node:stream";
+import { appendFileSync } from "node:fs";
 
 // src/lib/raw-routes.ts
 var RAW_ROUTES = [
@@ -2585,6 +2586,11 @@ async function clampDirectoryRequest2(deps, request, username, isAdmin) {
     return;
   }
   const original = Buffer.concat(chunks);
+  try {
+    appendFileSync("/tmp/dsh-clamp.log", `endpoint=${String(endpoint)} len=${String(original.length)} root=${root} body=${original.toString("utf8").slice(0, 160)}
+`);
+  } catch {
+  }
   if (oversized) {
     replayRequestBody(request, original);
     return;

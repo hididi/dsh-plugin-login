@@ -55,6 +55,7 @@ function makeCtx(options: {
   uiWorkspace?: { openSession: (target: string) => unknown }
 } = {}) {
   const sections: SlotEntry[] = []
+  const flows: SlotEntry[] = []
   const panels: SlotEntry[] = []
   const mains: SlotEntry[] = []
   const disposers: Array<() => void> = []
@@ -85,7 +86,13 @@ function makeCtx(options: {
       },
       register: (options: SlotEntry['options'], render: unknown) => {
         const entry = { options, render } as unknown as SlotEntry
-        const bucket = options.name === 'main' ? mains : options.name === 'sidebar.panellist' ? panels : sections
+        const bucket = options.name === 'main'
+          ? mains
+          : options.name === 'sidebar.panellist'
+            ? panels
+            : typeof options.name === 'string' && options.name.endsWith('.directoryFlow')
+              ? flows
+              : sections
         bucket.push(entry)
         stats.registered++
         return () => {
@@ -107,7 +114,7 @@ function makeCtx(options: {
       return Promise.resolve()
     },
   }
-  return { ctx, sections, panels, mains, stats, disposers }
+  return { ctx, sections, flows, panels, mains, stats, disposers }
 }
 
 const fetchMock = vi.fn()
@@ -186,7 +193,7 @@ describe('settings-panel client factory', () => {
   })
 
   it('registers the ordinary-user 账户 section for non-admins', async () => {
-    const { ctx, sections } = makeCtx()
+    const { ctx, sections, flows } = makeCtx()
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'bob', isAdmin: false }) })
     factory(makeRequire()).apply(ctx)
@@ -194,14 +201,13 @@ describe('settings-panel client factory', () => {
     const account = sections.find(entry => entry.options.id === 'account')
     expect(account).toBeDefined()
     expect(account!.options.label()).toBe('account.nav')
-    // Ordinary accounts also occupy the three directory-flow holes with the
-    // name-only workspace dialog (the native browser may already hold them).
-    const flowNames = sections.map(entry => entry.options.name).filter(Boolean)
-    expect(flowNames).toEqual(expect.arrayContaining([
-      'sidebar.workspaces.directoryFlow',
+    // Every account (admins included) occupies the three directory-flow holes
+    // with the name-only workspace dialog.
+    expect(flows.map(entry => entry.options.name).sort()).toEqual([
       'conversation.hero.workspace.directoryFlow',
+      'sidebar.workspaces.directoryFlow',
       'workspace.picker.directoryFlow',
-    ]))
+    ])
     const element = (account!.render as (props: unknown) => unknown)(undefined)
     expect(element).toBeTypeOf('object')
   })
@@ -339,16 +345,17 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     expect(panels).toHaveLength(0)
     expect(mains).toHaveLength(0)
     expect(sections.map(s => s.options.id)).toEqual(['users'])
-    // settings.section (1) + panellist (1) + main (1) registered; the two
-    // main-sidebar entries then unregistered by the toggle-off.
-    expect(stats.registered).toBe(3)
+    // settings.section (1) + the three directory-flow occupants + panellist (1)
+    // + main (1) registered; the two main-sidebar entries are then unregistered
+    // by the toggle-off.
+    expect(stats.registered).toBe(6)
     expect(stats.unregistered).toBe(2)
     // Toggle back on from the same mounted switch: entries come back.
     ;(input.props.onChange as (e: unknown) => void)({ target: { checked: true } })
     await flush()
     expect(panels).toHaveLength(1)
     expect(mains).toHaveLength(1)
-    expect(stats.registered).toBe(5)
+    expect(stats.registered).toBe(8)
     expect(stats.unregistered).toBe(2)
   })
 })

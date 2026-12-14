@@ -810,8 +810,15 @@ function (require) {
     var setBusy = busyState[1]
     var nameRef = useRef(null)
     useEffect(function () {
-      var field = nameRef.current
-      if (field !== null && field !== undefined && typeof field.focus === 'function') field.focus()
+      if (typeof document === 'undefined') return undefined
+      var timer = setInterval(function () {
+        var field = nameRef.current || document.querySelector('input[data-autofocus="workspace-name"]')
+        if (field !== null && field !== undefined && typeof field.focus === 'function') {
+          field.focus()
+          clearInterval(timer)
+        }
+      }, 40)
+      return function () { clearInterval(timer) }
     }, [])
     var create = function (event) {
       if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()
@@ -838,6 +845,7 @@ function (require) {
         h(Input, {
           ref: nameRef,
           autoFocus: true,
+          'data-autofocus': 'workspace-name',
           placeholder: t('project.name'),
           value: name,
           autoComplete: 'off',
@@ -867,10 +875,22 @@ function (require) {
     var busy = busyState[0]
     var setBusy = busyState[1]
     var nameRef = useRef(null)
-    // The dialog exists to type a name: focus the field as soon as it opens.
+    // The dialog exists to type a name, so focus it once the portal is mounted
+    // (the modal mounts a frame or two later, so retry briefly).
     useEffect(function () {
-      var field = nameRef.current
-      if (field !== null && field !== undefined && typeof field.focus === 'function') field.focus()
+      if (props.open !== true || typeof document === 'undefined') return undefined
+      var attempts = 0
+      var timer = setInterval(function () {
+        var field = nameRef.current || document.querySelector('input[data-autofocus="workspace-name"]')
+        if (field !== null && field !== undefined && typeof field.focus === 'function') {
+          field.focus()
+          clearInterval(timer)
+          return
+        }
+        attempts += 1
+        if (attempts > 25) clearInterval(timer)
+      }, 40)
+      return function () { clearInterval(timer) }
     }, [props.open])
     if (props.open !== true) return null
     var submit = function (event) {
@@ -1429,10 +1449,10 @@ function (require) {
               locale: NS,
             }, function () { return h(isAdmin ? UsersPanel : AccountPanel, panelProps('settings')) })
           })
-          if (!isAdmin) {
-            // Replace the host directory browser with a name-only dialog. The
-            // holes are single-occupant: if the browse package already holds
-            // one, registering throws and we simply keep the native picker.
+          {
+            // Every account gets the name-only dialog: the directory browser is
+            // shadowed at a lower priority (lowest renders). Admins keep the
+            // same simple flow — nobody browses the host filesystem here.
             for (var holeIndex = 0; holeIndex < FLOW_HOLES.length; holeIndex += 1) {
               try {
                 var hole = FLOW_HOLES[holeIndex]

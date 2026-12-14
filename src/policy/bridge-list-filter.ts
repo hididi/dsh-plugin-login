@@ -275,6 +275,41 @@ export function filterWorkspaceListValue(value: unknown, owned: ReadonlySet<stri
   return filtered
 }
 
+/** Wire method returning the directory chooser's one-level listing. */
+export const DIRECTORY_LIST_METHOD = 'directoryPicker.list'
+
+/**
+ * Filter a directory listing response: drop the entries whose absolute path is
+ * one of `hidden` — the provisioned workspace directories of accounts the
+ * caller cannot see. Presentational: it keeps the chooser honest about whose
+ * directories exist and stops a user from picking someone else's workspace by
+ * accident. It is NOT a filesystem boundary — every account shares one OS user
+ * and one filesystem namespace, so the shell can still reach these paths.
+ * Returns undefined on an unrecognized shape so the caller flushes the original
+ * body untouched.
+ * @param value - the wire response value (bare or enveloped).
+ * @param hidden - absolute paths to omit.
+ * @returns the rewritten value, or undefined when the shape does not match.
+ */
+export function filterDirectoryListingValue(value: unknown, hidden: ReadonlySet<string>): unknown | undefined {
+  if (hidden.size === 0) return value
+  if (typeof value !== 'object' || value === null) return undefined
+  const payload = envelopeValue(value)
+  if (payload === undefined) return undefined
+  const record = payload as { entries?: unknown }
+  if (!Array.isArray(record.entries)) return undefined
+  const entries = record.entries.filter((entry) => {
+    if (typeof entry !== 'object' || entry === null) return true
+    const path = (entry as { path?: unknown }).path
+    return typeof path !== 'string' || !hidden.has(path)
+  })
+  const filtered = { ...payload, entries }
+  if ((value as { result?: unknown }).result !== undefined) {
+    return { ...value, result: { ok: true, value: filtered } }
+  }
+  return filtered
+}
+
 /** Wire methods whose successful responses create a resource worth attributing. */
 export const RECORD_METHODS: ReadonlySet<string> = new Set(['session.create', 'session.fork', 'workspace.create'])
 

@@ -1870,6 +1870,25 @@ function filterWorkspaceListValue(value, owned) {
   }
   return filtered;
 }
+var DIRECTORY_LIST_METHOD = "directoryPicker.list";
+function filterDirectoryListingValue(value, hidden) {
+  if (hidden.size === 0) return value;
+  if (typeof value !== "object" || value === null) return void 0;
+  const payload = envelopeValue(value);
+  if (payload === void 0) return void 0;
+  const record = payload;
+  if (!Array.isArray(record.entries)) return void 0;
+  const entries = record.entries.filter((entry) => {
+    if (typeof entry !== "object" || entry === null) return true;
+    const path = entry.path;
+    return typeof path !== "string" || !hidden.has(path);
+  });
+  const filtered = { ...payload, entries };
+  if (value.result !== void 0) {
+    return { ...value, result: { ok: true, value: filtered } };
+  }
+  return filtered;
+}
 var RECORD_METHODS = /* @__PURE__ */ new Set(["session.create", "session.fork", "workspace.create"]);
 var FILTER_METHODS = /* @__PURE__ */ new Set(["session.list", "session.search", "workspace.list"]);
 function recordOwnershipFromResponse(envelope, username, ownership) {
@@ -2406,6 +2425,16 @@ function createApiBridgeAuth(deps) {
       });
       return next();
     }
+    if (endpoint === DIRECTORY_LIST_METHOD && deps.hiddenWorkspaceDirs !== void 0) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: void 0,
+        directoryHidden: deps.hiddenWorkspaceDirs(scope)
+      });
+      return next();
+    }
     return next();
   };
   return async (request, response, next) => {
@@ -2485,6 +2514,15 @@ function createApiBridgeAuth(deps) {
         username: user.username,
         ownership: deps.ownership,
         owned
+      });
+    }
+    if (endpoint === DIRECTORY_LIST_METHOD && deps.hiddenWorkspaceDirs !== void 0 && scope !== void 0) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: void 0,
+        directoryHidden: deps.hiddenWorkspaceDirs(scope)
       });
     }
     return next();
@@ -2614,7 +2652,12 @@ function attachResponseTee(response, context) {
     try {
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString("utf8"));
-        if (FILTER_METHODS.has(context.endpoint)) {
+        if (context.endpoint === DIRECTORY_LIST_METHOD) {
+          if (context.directoryHidden !== void 0) {
+            const filtered = filterDirectoryListingValue(parsed, context.directoryHidden);
+            if (filtered !== void 0) body = Buffer.from(JSON.stringify(filtered), "utf8");
+          }
+        } else if (FILTER_METHODS.has(context.endpoint)) {
           if (context.owned !== void 0) {
             const filtered = context.endpoint === "workspace.list" ? filterWorkspaceListValue(parsed, context.owned) : filterSessionItemsValue(parsed, context.owned);
             if (filtered !== void 0) body = Buffer.from(JSON.stringify(filtered), "utf8");
@@ -4022,6 +4065,15 @@ function apply(ctx, config) {
       else console.warn(message);
     };
     const ownedProvider = (username) => probeOwnedSessionIds(username, ownership, createHostSessionSource(ctx));
+    const hiddenWorkspaceDirs = (scope) => {
+      const hidden = /* @__PURE__ */ new Set();
+      if (scope.all) return hidden;
+      for (const username of roles.snapshot().roles.keys()) {
+        if (scope.sees(username)) continue;
+        hidden.add(join4(workspaceRoot, sandboxSegment(username)));
+      }
+      return hidden;
+    };
     ctx.effect(
       () => ctx.on("connection/request", createApiBridgeAuth({
         store,
@@ -4030,6 +4082,7 @@ function apply(ctx, config) {
         ownedProvider,
         visibility,
         visibleOwnedProvider,
+        hiddenWorkspaceDirs,
         provisioner,
         onUnknownMethod: reportUnknownMethod
       }), { global: true }),

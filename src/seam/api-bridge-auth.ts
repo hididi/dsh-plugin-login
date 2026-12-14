@@ -78,8 +78,10 @@ import { USER_ALLOWED, isKnownWireMethod } from '../lib/api-filter.ts'
 import { matchRawRoute } from '../lib/raw-routes.ts'
 import { REMOTE_EVENT_RESULT_ENDPOINT } from './dispatch-guard.ts'
 import {
+  DIRECTORY_LIST_METHOD,
   FILTER_METHODS,
   RECORD_METHODS,
+  filterDirectoryListingValue,
   filterSessionItemsValue,
   filterWorkspaceListValue,
   recordOwnershipFromResponse,
@@ -128,6 +130,12 @@ export interface ApiBridgeAuthDeps {
    * sidecar's direct entries for those owners — never to an unfiltered list.
    */
   visibleOwnedProvider?: VisibleOwnedProvider
+  /**
+   * Absolute workspace directories this caller must not see in the directory
+   * chooser (other accounts' provisioned workspaces). Absent keeps today's
+   * listing unfiltered.
+   */
+  hiddenWorkspaceDirs?: (scope: Visibility) => ReadonlySet<string>
   /** Fired (best-effort) on a non-admin user's first admitted request. */
   provisioner?: BridgeProvisioner
   /**
@@ -278,6 +286,16 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
       })
       return next()
     }
+    if (endpoint === DIRECTORY_LIST_METHOD && deps.hiddenWorkspaceDirs !== undefined) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: undefined,
+        directoryHidden: deps.hiddenWorkspaceDirs(scope),
+      })
+      return next()
+    }
     return next()
   }
 
@@ -390,6 +408,17 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
         owned,
       })
     }
+    // Directory chooser: hide the provisioned workspaces of accounts this user
+    // cannot see. Presentational only — see filterDirectoryListingValue.
+    if (endpoint === DIRECTORY_LIST_METHOD && deps.hiddenWorkspaceDirs !== undefined && scope !== undefined) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: undefined,
+        directoryHidden: deps.hiddenWorkspaceDirs(scope),
+      })
+    }
     return next()
   }
 }
@@ -471,6 +500,8 @@ interface TeeContext {
   username: string
   ownership: OwnershipIndex
   owned: ReadonlySet<string> | undefined
+  /** Workspace paths to hide from a directory listing. */
+  directoryHidden?: ReadonlySet<string>
 }
 
 /**
@@ -562,7 +593,12 @@ function attachResponseTee(response: ServerResponse, context: TeeContext): void 
     try {
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString('utf8')) as unknown
-        if (FILTER_METHODS.has(context.endpoint)) {
+        if (context.endpoint === DIRECTORY_LIST_METHOD) {
+          if (context.directoryHidden !== undefined) {
+            const filtered = filterDirectoryListingValue(parsed, context.directoryHidden)
+            if (filtered !== undefined) body = Buffer.from(JSON.stringify(filtered), 'utf8')
+          }
+        } else if (FILTER_METHODS.has(context.endpoint)) {
           if (context.owned !== undefined) {
             const filtered = context.endpoint === 'workspace.list'
               ? filterWorkspaceListValue(parsed, context.owned)

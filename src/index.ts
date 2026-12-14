@@ -21,7 +21,7 @@ import { createWebIdentity, sessionFromHeaders, type ConnectionLike, type Header
 import { createApiBridgeAuth } from './seam/api-bridge-auth.ts'
 import { installAdmitShadow, installDispatchShadows, type DispatchGuardDeps } from './seam/dispatch-guard.ts'
 import { WIRE_SURFACE_DSH_VERSION } from './lib/api-filter.ts'
-import { DefaultWorkspaceProvisioner, type WorkspaceRegistryLike } from './state/provision.ts'
+import { DefaultWorkspaceProvisioner, sandboxSegment, type WorkspaceRegistryLike } from './state/provision.ts'
 import { createHostSessionApi, createHostSessionSource, tryGetService } from './seam/host-session-access.ts'
 import { probeOwnedSessionIds, probeVisibleSessionIds } from './policy/bridge-list-filter.ts'
 import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './http/login-api.ts'
@@ -30,7 +30,7 @@ import { renderLoginPage, renderSetupPage } from './http/login-page.ts'
 import { provideWebRuntime, resolveDistIndex } from './seam/web-runtime.ts'
 import { resolveDshHome } from './lib/http-json.ts'
 import { deriveCapabilities } from './policy/capabilities.ts'
-import type { Role } from './policy/visibility.ts'
+import type { Role, Visibility } from './policy/visibility.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-login'
@@ -342,6 +342,20 @@ export function apply(ctx: Context, config: Config): void {
     // sidecar closure plus the caller's live session list. A failed probe
     // degrades to sidecar-only filtering (or none when the sidecar is empty).
     const ownedProvider = (username: string) => probeOwnedSessionIds(username, ownership, createHostSessionSource(ctx))
+    // Directory chooser: every account's provisioned workspace lives at
+    // workspaceRoot/<username>. Hide the ones this caller cannot see so the
+    // "add workspace" browser does not offer another account's directory.
+    // Presentational: the filesystem itself stays shared (one OS user), so the
+    // shell can still reach these paths — see docs/three-tier-roles.md.
+    const hiddenWorkspaceDirs = (scope: Visibility): ReadonlySet<string> => {
+      const hidden = new Set<string>()
+      if (scope.all) return hidden
+      for (const username of roles.snapshot().roles.keys()) {
+        if (scope.sees(username)) continue
+        hidden.add(join(workspaceRoot, sandboxSegment(username)))
+      }
+      return hidden
+    }
     ctx.effect(
       () => ctx.on('connection/request', createApiBridgeAuth({
         store,
@@ -350,6 +364,7 @@ export function apply(ctx: Context, config: Config): void {
         ownedProvider,
         visibility,
         visibleOwnedProvider,
+        hiddenWorkspaceDirs,
         provisioner,
         onUnknownMethod: reportUnknownMethod,
       }), { global: true }),

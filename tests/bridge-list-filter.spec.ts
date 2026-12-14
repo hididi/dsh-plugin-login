@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { OwnershipIndex } from '../src/state/ownership.ts'
 import {
+  DIRECTORY_LIST_METHOD,
   extractSessionItems,
   extractSessionRecords,
+  filterDirectoryListingValue,
   ownedSessionClosure,
   probeOwnedSessionIds,
   probeSessionItems,
@@ -116,5 +118,45 @@ describe('session.list probes', () => {
     ownership.record('s-alice', 'alice')
     ownership.record('s-bob', 'bob')
     await expect(probeOwnedSessionIds('alice', ownership, undefined)).resolves.toEqual(new Set(['s-alice']))
+  })
+})
+
+describe('filterDirectoryListingValue', () => {
+  const hidden = new Set(['/ws/owner', '/ws/admin-b'])
+  const listing = {
+    path: '/ws',
+    home: '/home/marcos',
+    crumbs: [],
+    entries: [
+      { name: 'alice', path: '/ws/alice', hidden: false },
+      { name: 'admin-b', path: '/ws/admin-b', hidden: false },
+      { name: 'owner', path: '/ws/owner', hidden: false },
+    ],
+    truncated: false,
+  }
+
+  it('names the directory chooser wire method', () => {
+    expect(DIRECTORY_LIST_METHOD).toBe('directoryPicker.list')
+  })
+
+  it('drops hidden entries and keeps the rest in order', () => {
+    const filtered = filterDirectoryListingValue(listing, hidden) as typeof listing
+    expect(filtered.entries.map(entry => entry.path)).toEqual(['/ws/alice'])
+    expect(filtered.path).toBe('/ws')
+  })
+
+  it('leaves the value alone when nothing is hidden', () => {
+    expect(filterDirectoryListingValue(listing, new Set())).toBe(listing)
+  })
+
+  it('rewrites the enveloped wire shape', () => {
+    const enveloped = { result: { ok: true, value: listing } }
+    const filtered = filterDirectoryListingValue(enveloped, hidden) as { result: { ok: boolean, value: typeof listing } }
+    expect(filtered.result.value.entries.map(entry => entry.path)).toEqual(['/ws/alice'])
+  })
+
+  it('returns undefined on an unrecognized shape (caller flushes the original)', () => {
+    expect(filterDirectoryListingValue({ nope: 1 }, hidden)).toBeUndefined()
+    expect(filterDirectoryListingValue('x', hidden)).toBeUndefined()
   })
 })

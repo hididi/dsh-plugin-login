@@ -670,6 +670,67 @@ describe('three-tier visibility (bridge wall)', () => {
     expect(res.status).toBeUndefined()
   })
 
+  const workspaceDirs = (): Record<string, string> => ({
+    owner: '/ws/owner', 'admin-a': '/ws/admin-a', 'admin-b': '/ws/admin-b',
+    alice: '/ws/alice', bob: '/ws/bob',
+  })
+
+  const hideInvisible = (dirs: Record<string, string>) =>
+    (scope: { sees(username: string | undefined): boolean }): ReadonlySet<string> =>
+      new Set(Object.entries(dirs).filter(([username]) => !scope.sees(username)).map(([, dir]) => dir))
+
+  const listDirectories = async (token: string, deps: Parameters<typeof createApiBridgeAuth>[0]) => {
+    const wall = createApiBridgeAuth(deps)
+    const res = fakeTeeResponse()
+    const dirs = workspaceDirs()
+    await wall(post(token, '/api/directoryPicker.list'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({
+        path: '/ws', home: '/home/x', crumbs: [], truncated: false,
+        entries: Object.entries(dirs).map(([name, path]) => ({ name, path, hidden: false })),
+      }))
+      return 'bridged'
+    })
+    return JSON.parse(res.chunks.join('')) as { entries: Array<{ name: string }> }
+  }
+
+  it('hides other admins’ workspace directories in the chooser (non-owner admin)', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    const { token } = store.create('admin-a', true)
+    const body = await listDirectories(token, unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      hiddenWorkspaceDirs: hideInvisible(workspaceDirs()),
+    }))
+    expect(body.entries.map(entry => entry.name).sort()).toEqual(['admin-a', 'alice', 'bob'])
+  })
+
+  it('hides every other account’s directory from an ordinary user', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    const { token } = store.create('alice', false)
+    const body = await listDirectories(token, unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      hiddenWorkspaceDirs: hideInvisible(workspaceDirs()),
+    }))
+    expect(body.entries.map(entry => entry.name)).toEqual(['alice'])
+  })
+
+  it('leaves the chooser unfiltered for the owner', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    const { token } = store.create('owner', true)
+    const body = await listDirectories(token, unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      hiddenWorkspaceDirs: hideInvisible(workspaceDirs()),
+    }))
+    expect(body.entries.length).toBe(5)
+  })
+
   it('leaves the owner’s list responses unfiltered (today’s admin path)', async () => {
     const store = new SessionStore(3600)
     const ownership = tierOwnership()

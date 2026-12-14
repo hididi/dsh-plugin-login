@@ -20,6 +20,7 @@
 function (require) {
   var React = require('react')
   var useState = React.useState
+  var useRef = React.useRef
   var useEffect = React.useEffect
   var useCallback = React.useCallback
   var h = React.createElement
@@ -807,6 +808,11 @@ function (require) {
     var busyState = useState(false)
     var busy = busyState[0]
     var setBusy = busyState[1]
+    var nameRef = useRef(null)
+    useEffect(function () {
+      var field = nameRef.current
+      if (field !== null && field !== undefined && typeof field.focus === 'function') field.focus()
+    }, [])
     var create = function (event) {
       if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()
       if (busy || name.trim() === '') return
@@ -830,6 +836,8 @@ function (require) {
       h('p', { className: 'dshlu-intro' }, t('project.intro')),
       h('form', { className: 'dshlu-fields', onSubmit: create },
         h(Input, {
+          ref: nameRef,
+          autoFocus: true,
           placeholder: t('project.name'),
           value: name,
           autoComplete: 'off',
@@ -858,6 +866,12 @@ function (require) {
     var busyState = useState(false)
     var busy = busyState[0]
     var setBusy = busyState[1]
+    var nameRef = useRef(null)
+    // The dialog exists to type a name: focus the field as soon as it opens.
+    useEffect(function () {
+      var field = nameRef.current
+      if (field !== null && field !== undefined && typeof field.focus === 'function') field.focus()
+    }, [props.open])
     if (props.open !== true) return null
     var submit = function (event) {
       if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()

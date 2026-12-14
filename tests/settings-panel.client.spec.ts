@@ -33,6 +33,8 @@ function makeRequire() {
   const React = {
     createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
     Fragment: 'Fragment',
+    // Mutable ref object; the focus effect is exercised through this shape.
+    useRef: (initial: unknown) => ({ current: initial }),
     useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
     useEffect: () => {},
     useCallback: (fn: unknown) => fn,

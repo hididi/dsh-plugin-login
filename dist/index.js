@@ -3874,7 +3874,17 @@ function advertisedUrl(ctx) {
 function provideWebRuntime(ctx, trustedHosts) {
   const runtime = resolveLanTrust(ctx.webServer.host, trustedHosts);
   ctx.provide("webRuntime", runtime);
-  ctx.provide("webApp", { getAdvertisedUrl: () => advertisedUrl(ctx) });
+  let webAppPresent = false;
+  try {
+    webAppPresent = ctx.get("webApp") !== void 0;
+  } catch {
+  }
+  if (!webAppPresent) {
+    try {
+      ctx.provide("webApp", { getAdvertisedUrl: () => advertisedUrl(ctx) });
+    } catch {
+    }
+  }
   printWebUrl(ctx, runtime);
   const shellEnv = ctx.get("shellEnv");
   if (shellEnv !== void 0) {

@@ -120,7 +120,19 @@ function advertisedUrl(ctx: Context): string {
 export function provideWebRuntime(ctx: Context, trustedHosts: readonly string[]): WebRuntimeValues {
   const runtime = resolveLanTrust(ctx.webServer.host, trustedHosts)
   ctx.provide('webRuntime', runtime)
-  ctx.provide('webApp', { getAdvertisedUrl: () => advertisedUrl(ctx) })
+  // DSH ≥ 0.3.0: the `web-app` bundle's own row provides `webApp`, so providing
+  // it again aborts this plugin with `service "webApp" has been registered`.
+  // Peek first; the guard also tolerates a boot-order race (the other provider
+  // wins) instead of taking the whole login wall down with it.
+  let webAppPresent = false
+  try {
+    webAppPresent = ctx.get('webApp') !== undefined
+  } catch { /* no such service yet: fall through and provide it */ }
+  if (!webAppPresent) {
+    try {
+      ctx.provide('webApp', { getAdvertisedUrl: () => advertisedUrl(ctx) })
+    } catch { /* registered by another row in the meantime */ }
+  }
   printWebUrl(ctx, runtime)
   // Keep the bash-visible web URL alive for agent sessions.
   const shellEnv = ctx.get('shellEnv')

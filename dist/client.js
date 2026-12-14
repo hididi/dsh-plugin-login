@@ -553,7 +553,7 @@ function (require) {
   function FilterGlyph(props) {
     var size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 16
     var t = props !== null && props !== undefined && typeof props.t === 'function' ? props.t : function (key) { return key }
-    var state = useState({ open: false, users: [], filter: '', x: 0, y: 0 })
+    var state = useState({ open: false, users: [], filter: '', x: 0, y: 0, h: 0 })
     var pop = state[0]
     var setPop = state[1]
     var timer = useRef(null)
@@ -582,7 +582,7 @@ function (require) {
       stop(event)
       cancelClose()
       timer.current = setTimeout(function () {
-        setPop({ open: false, users: [], filter: '', x: 0, y: 0 })
+        setPop({ open: false, users: [], filter: '', x: 0, y: 0, h: 0 })
       }, 220)
     }
     var open = function (event) {
@@ -591,8 +591,12 @@ function (require) {
       var rect = event !== null && event !== undefined && event.currentTarget !== undefined && typeof event.currentTarget.getBoundingClientRect === 'function'
         ? event.currentTarget.getBoundingClientRect()
         : { left: 16, bottom: 120 }
-      var at = { x: rect.left + 8, y: rect.bottom + 8 }
-      setPop({ open: true, users: pop.users, filter: pop.filter, x: at.x, y: at.y })
+      var viewport = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 800
+      var room = viewport - rect.bottom - 24
+      var up = room < 280
+      var height = Math.max(200, Math.min(up ? rect.top - 24 : room, 420))
+      var at = { x: rect.left + 8, y: up ? Math.max(12, rect.top - height - 8) : rect.bottom + 8 }
+      setPop({ open: true, users: pop.users, filter: pop.filter, x: at.x, y: at.y, h: height })
       void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
         .then(function (res) { return res.json() })
         .then(function (body) {
@@ -605,6 +609,7 @@ function (require) {
             filter: body && typeof body.filter === 'string' ? body.filter : '',
             x: at.x,
             y: at.y,
+            h: height,
           })
         }, function () { /* keep what we have */ })
     }
@@ -618,13 +623,22 @@ function (require) {
     }
     var menu = !pop.open ? null : h('div', {
       className: 'dshlu-popover',
-      style: { position: 'fixed', left: String(pop.x) + 'px', top: String(pop.y) + 'px', zIndex: 60 },
+      style: {
+        position: 'fixed',
+        left: String(pop.x) + 'px',
+        top: String(pop.y) + 'px',
+        zIndex: 60,
+        maxHeight: String(pop.h || 320) + 'px',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+      },
       onClick: stop,
       onMouseEnter: function (event) { stop(event); cancelClose() },
       onMouseLeave: closeSoon,
     },
       h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
-      h('div', { className: 'dshlu-poplist', 'data-poplist': '' },
+      h('div', { className: 'dshlu-poplist', 'data-poplist': '', style: { overflowY: 'auto', maxHeight: String(Math.max(120, (pop.h || 320) - 48)) + 'px', overscrollBehavior: 'contain' } },
       h('button', { type: 'button', className: 'dshlu-popitem', 'data-filter-value': '', onClick: pick('') }, t('sessions.filterAll')),
       pop.users.map(function (user) {
         return h('button', {

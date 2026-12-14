@@ -636,6 +636,15 @@ function (require) {
       onClick: stop,
       onMouseEnter: function (event) { stop(event); cancelClose() },
       onMouseLeave: closeSoon,
+      onWheel: function (event) {
+        // Own the wheel: scroll this list, never the sidebar behind it.
+        var list = event.currentTarget.querySelector('[data-poplist]')
+        if (list !== null && list !== undefined) {
+          list.scrollTop = list.scrollTop + event.deltaY
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+        }
+      },
     },
       h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
       h('div', { className: 'dshlu-poplist', 'data-poplist': '', style: { overflowY: 'auto', maxHeight: String(Math.max(120, (pop.h || 320) - 48)) + 'px', overscrollBehavior: 'contain' } },

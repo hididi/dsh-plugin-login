@@ -3242,6 +3242,12 @@ function createAdminRoutes(deps) {
     const session2 = requireAdmin(deps, req, res);
     if (session2 === void 0) return;
     if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" });
+    const filterParam = new URL(req.url ?? "/", "http://localhost").searchParams.get("filter");
+    if (filterParam !== null) {
+      const target = filterParam === "" ? null : filterParam;
+      if (deps.setViewFilter !== void 0) deps.setViewFilter(session2.user, target);
+      else deps.store.setFilterUser(session2.token, target);
+    }
     const roles = deps.roles;
     if (roles !== void 0) await roles.refresh();
     let records;
@@ -3303,7 +3309,8 @@ function createAdminRoutes(deps) {
         ...workspace === void 0 ? {} : { workspaceId: workspace.workspaceId, workspacePath: workspace.path }
       });
     }
-    return sendJson(res, 200, { ok: true, complete: ownership !== void 0 && probe.complete, users });
+    const activeFilter = deps.viewFilterOf?.(session2.user) ?? (session2.filterUser === void 0 ? null : session2.filterUser);
+    return sendJson(res, 200, { ok: true, complete: ownership !== void 0 && probe.complete, filter: activeFilter, users });
   } };
   const setting = deps.defaultWorkspaceSetting;
   const settingRoute = setting === void 0 ? void 0 : { kind: "exact", path: "/api/auth/admin/settings/default-workspace", handler: async (req, res) => {
@@ -4204,6 +4211,7 @@ function apply(ctx, config) {
     sessionSource: () => createHostSessionSource(ctx),
     onAccountsChanged: refreshRoles,
     setViewFilter,
+    viewFilterOf,
     // Each account's default workspace is <workspaceRoot>/<username>; the panel
     // uses its id to switch the sidebar to that account's sessions.
     workspacesByUser: () => {

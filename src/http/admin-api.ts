@@ -58,6 +58,8 @@ export interface AdminDeps {
   workspacesByUser?: () => ReadonlyArray<{ username: string, workspaceId: string, path: string }>
   /** Set or clear an admin's view filter (username-keyed). */
   setViewFilter?: (admin: string, target: string | null) => void
+  /** Read one admin's view filter. */
+  viewFilterOf?: (admin: string) => string | undefined
   /** Fired after every mutation that changes accounts, so the role cache follows it. */
   onAccountsChanged?: () => void | Promise<void>
 }
@@ -274,6 +276,14 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
     const session = requireAdmin(deps, req, res)
     if (session === undefined) return
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' })
+    // ?filter=<username>|'' applies the admin's sidebar view filter; the plain
+    // GET reports it back. Riding this route keeps one proven endpoint.
+    const filterParam = new URL(req.url ?? '/', 'http://localhost').searchParams.get('filter')
+    if (filterParam !== null) {
+      const target = filterParam === '' ? null : filterParam
+      if (deps.setViewFilter !== undefined) deps.setViewFilter(session.user, target)
+      else deps.store.setFilterUser(session.token, target)
+    }
     const roles = deps.roles
     // Re-read the account set before deriving the scope so a just-created or
     // just-deleted account (and owner promotion) is reflected here.
@@ -348,7 +358,8 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
         ...(workspace === undefined ? {} : { workspaceId: workspace.workspaceId, workspacePath: workspace.path }),
       })
     }
-    return sendJson(res, 200, { ok: true, complete: ownership !== undefined && probe.complete, users })
+    const activeFilter = deps.viewFilterOf?.(session.user) ?? (session.filterUser === undefined ? null : session.filterUser)
+    return sendJson(res, 200, { ok: true, complete: ownership !== undefined && probe.complete, filter: activeFilter, users })
   } }
 
   // Live + persisted "默认用户工作空间" toggle. The /api provisioner reads it

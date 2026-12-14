@@ -214,6 +214,7 @@ function (require) {
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
     'filter.nav': '用户筛选',
+    'filter.intro': '选择一个边栏只显示选中的用户；切换后会刷新页面。',
     'sessions.filterBy': '侧边栏只显示：',
     'sessions.filterAll': '全部用户（默认）',
     'sessions.running': '运行中',
@@ -317,6 +318,7 @@ function (require) {
     'sessions.noSessions': 'No sessions for this user',
     'sessions.error': 'Failed to load sessions',
     'filter.nav': 'User filter',
+    'filter.intro': 'The sidebar shows only the selected account; switching reloads the page.',
     'sessions.filterBy': 'Sidebar shows:',
     'sessions.filterAll': 'Everyone (default)',
     'sessions.running': 'running',
@@ -643,6 +645,43 @@ function (require) {
         setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
       }
     }
+  }
+
+  /** Compact 用户筛选 panel: one selector, no session lists. */
+  function FilterPanel(props) {
+    var t = props.t
+    var state = useState({ users: [], filter: '', error: '' })
+    var data = state[0]
+    var setData = state[1]
+    var refresh = useCallback(function () {
+      void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function (body) {
+          var users = body && Array.isArray(body.users) ? body.users : []
+          var filter = body && typeof body.filter === 'string' ? body.filter : ''
+          setData({ users: users, filter: filter, error: body && body.ok === false ? (body.error && body.error.message) || '' : '' })
+        }, function (err) { setData({ users: [], filter: '', error: err instanceof Error ? err.message : String(err) }) })
+    }, [])
+    useEffect(function () { refresh() }, [refresh])
+    var apply = function (value) {
+      void fetch('/api/auth/admin/user-sessions?filter=' + encodeURIComponent(value), { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function () { if (typeof window !== 'undefined') window.location.reload() },
+          function (err) { setData({ users: data.users, filter: data.filter, error: err instanceof Error ? err.message : String(err) }) })
+    }
+    return h('div', { className: 'dshlu-section' },
+      h('h2', { className: 'dshlu-title' }, t('sessions.title')),
+      h('p', { className: 'dshlu-intro' }, t('filter.intro')),
+      h('label', { className: 'dshlu-filter' },
+        h('span', null, t('sessions.filterBy')),
+        h('select', {
+          'data-view-filter': '',
+          value: data.filter,
+          onChange: function (e) { apply(e.target.value) },
+        },
+          h('option', { value: '' }, t('sessions.filterAll')),
+          data.users.map(function (user) { return h('option', { key: user.username, value: user.username }, user.username) }))),
+      data.error !== '' ? h('p', { className: 'dshlu-notice dshlu-notice--error' }, data.error) : null)
   }
 
   function SessionsByUser(props) {
@@ -1489,7 +1528,7 @@ function (require) {
                 return h(UsersPanel, panelProps('main'))
               })
               regFilterMain = sub.slots.register({ name: 'main', key: FILTER_PANEL_ID, locale: NS }, function () {
-                return h('div', { className: 'dshlu-section' }, h(SessionsByUser, panelProps('main')))
+                return h(FilterPanel, panelProps('main'))
               })
             }
             if (!visible && regMain !== undefined) { regMain(); regMain = undefined }

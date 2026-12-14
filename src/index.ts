@@ -312,6 +312,7 @@ export function apply(ctx: Context, config: Config): void {
     sessionSource: () => createHostSessionSource(ctx),
     onAccountsChanged: refreshRoles,
     setViewFilter,
+    viewFilterOf,
     // Each account's default workspace is <workspaceRoot>/<username>; the panel
     // uses its id to switch the sidebar to that account's sessions.
     workspacesByUser: () => {

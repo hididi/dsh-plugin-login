@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { installAdmitShadow, installDispatchShadows, filterWorkspaceFollowFrames, peerUser, deniedRpc } from '../src/seam/dispatch-guard.ts'
+import { clampDirectoryRequest, tagPeerUser, installAdmitShadow, installDispatchShadows, filterWorkspaceFollowFrames, peerUser, deniedRpc } from '../src/seam/dispatch-guard.ts'
 import type { DispatchGuardDeps, PeerUser } from '../src/seam/dispatch-guard.ts'
 import { collectIds } from '../src/policy/remote-guard.ts'
 import { SessionStore } from '../src/state/session.ts'
@@ -485,5 +485,46 @@ describe('three-tier visibility (dispatch guard)', () => {
     expect(value.items[2]!.sessionIds).toEqual(['s-alice'])
     expect(value.archivedSessionIds).toEqual(['s-alice'])
     expect(value.pinnedSessionIds).toEqual([])
+  })
+})
+
+describe('clampDirectoryRequest (directory chooser confinement)', () => {
+  const deps = {
+    visibility: (user: { username: string, isAdmin: boolean }) => user.isAdmin
+      ? { all: true, owners: new Set<string>(), sees: () => true }
+      : { all: false, owners: new Set([user.username]), sees: (o: string) => o === user.username },
+    sandboxRootFor: (user: { username: string }) => `/ws/${user.username}`,
+  } as unknown as Parameters<typeof clampDirectoryRequest>[3]
+  const peer = (username: string, isAdmin = false) =>
+    tagPeerUser({ principal: {}, id: 'p' }, { username, isAdmin, role: isAdmin ? 'admin' : 'user' })
+
+  const run = (endpoint: string, path: string | undefined, who = peer('alice')) => {
+    const payload = { args: path === undefined ? {} : { path } }
+    clampDirectoryRequest(endpoint, payload, who, deps)
+    return (payload.args as { path?: string }).path
+  }
+
+  it('rewrites a foreign path to the caller’s own root', () => {
+    expect(run('directoryPicker/list', '/Users/marcos/.dsh/workspaces/hididi')).toBe('/ws/alice')
+  })
+
+  it('keeps a path inside the caller’s root (and the root itself)', () => {
+    expect(run('directoryPicker/list', '/ws/alice/project')).toBe('/ws/alice/project')
+    expect(run('directoryPicker/list', '/ws/alice')).toBe('/ws/alice')
+  })
+
+  it('clamps a missing path to the root instead of the host home', () => {
+    expect(run('directoryPicker/list', undefined)).toBe('/ws/alice')
+  })
+
+  it('also clamps the create-directory endpoint', () => {
+    expect(run('directoryPicker/createDirectory', '/tmp')).toBe('/ws/alice')
+  })
+
+  it('leaves other endpoints and the owner alone', () => {
+    const payload = { args: { path: '/tmp' } }
+    clampDirectoryRequest('session/list', payload, peer('alice'), deps)
+    expect(payload.args.path).toBe('/tmp')
+    expect(run('directoryPicker/list', '/tmp', peer('owner', true))).toBe('/tmp')
   })
 })

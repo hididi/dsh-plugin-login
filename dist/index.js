@@ -2020,6 +2020,7 @@ function shadowRpc(target, deps, warn) {
   const warnedUnknown = /* @__PURE__ */ new Set();
   const shadow = function dispatchRpc(...args) {
     if (dispatchVerdict(args[0], args[1], args[3], deps, warnedUnknown, warn) === "deny") return deniedRpc();
+    clampDirectoryRequest(args[0], args[1], args[3], deps);
     return original.apply(this, args);
   };
   target.dispatchRpc = shadow;
@@ -2050,6 +2051,22 @@ function shadowStream(target, deps, warn) {
     if (hadOwn) target.openWireStream = original;
     else delete target.openWireStream;
   };
+}
+function clampDirectoryRequest(endpoint, payload, peer, deps) {
+  if (endpoint !== "directoryPicker/list" && endpoint !== "directoryPicker/createDirectory") return;
+  const user = peerUser(peer);
+  if (user === void 0) return;
+  const scope = deps.visibility?.(user);
+  if (scope !== void 0 && scope.all) return;
+  const root = deps.sandboxRootFor?.(user);
+  if (root === void 0 || root === "") return;
+  if (typeof payload !== "object" || payload === null) return;
+  const args = payload.args;
+  if (typeof args !== "object" || args === null) return;
+  const record = args;
+  const path = record.path;
+  const inside = typeof path === "string" && (path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`));
+  if (!inside) record.path = root;
 }
 function dispatchVerdict(endpoint, payload, peer, deps, warnedUnknown, warn) {
   const user = peerUser(peer);

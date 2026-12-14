@@ -132,6 +132,13 @@ export interface DispatchGuardDeps {
    * sidecar's direct entries for those owners).
    */
   visibleOwnedProvider?: (owners: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>
+  /**
+   * The absolute directory a caller is confined to in the directory chooser
+   * (`workspaceRoot/<username>`). Present for ordinary accounts and for
+   * non-owner admins; absent (or when the visibility scope is `all`) leaves the
+   * chooser unclamped, which is the owner's view.
+   */
+  sandboxRootFor?: (user: PeerUser) => string | undefined
 }
 
 /** Frame shapes of `workspace.follow` (packages/api/workspace-controller/src/types.ts). */
@@ -154,6 +161,17 @@ export function deniedStreamError(endpoint: string): Error {
 }
 
 /** Read the dsh-login tag off a (possibly wrapped) peer; undefined = untagged. */
+/**
+ * Tag a peer with the resolved account (test seam and composition helper).
+ * @param peer - the peer object to tag.
+ * @param user - the account this peer acts for.
+ * @returns the same peer.
+ */
+export function tagPeerUser<T extends object>(peer: T, user: PeerUser): T {
+  Object.defineProperty(peer, PEER_USER, { value: user, enumerable: false, writable: false, configurable: true })
+  return peer
+}
+
 export function peerUser(peer: unknown): PeerUser | undefined {
   if (typeof peer !== 'object' || peer === null) return undefined
   const tagged = peer as { [PEER_USER]?: PeerUser }
@@ -317,6 +335,7 @@ function shadowRpc(target: Record<string, unknown>, deps: DispatchGuardDeps, war
   const warnedUnknown = new Set<string>()
   const shadow = function dispatchRpc(this: unknown, ...args: unknown[]): unknown {
     if (dispatchVerdict(args[0], args[1], args[3], deps, warnedUnknown, warn) === 'deny') return deniedRpc()
+    clampDirectoryRequest(args[0], args[1], args[3], deps)
     return original.apply(this, args)
   } as (this: unknown, ...args: unknown[]) => unknown
   target.dispatchRpc = shadow
@@ -367,6 +386,34 @@ function shadowStream(target: Record<string, unknown>, deps: DispatchGuardDeps, 
  * Without a visibility resolver the historical behavior is kept exactly:
  * `isAdmin` passes unconditionally.
  */
+/**
+ * Confine the directory chooser to one directory per account: a non-owner
+ * caller can only list or create inside `workspaceRoot/<username>`, because
+ * every request naming a path outside it is rewritten to the root. This is a
+ * UI-level restriction (the shell still sees the whole filesystem); it stops
+ * users from browsing or registering someone else's directory by accident.
+ * @param endpoint - the dispatch endpoint (`namespace/method`).
+ * @param payload - the wire payload; its `args` object is mutated in place.
+ * @param peer - the dispatching peer, used to resolve the caller.
+ * @param deps - guard dependencies carrying the per-account root.
+ */
+export function clampDirectoryRequest(endpoint: unknown, payload: unknown, peer: unknown, deps: DispatchGuardDeps): void {
+  if (endpoint !== 'directoryPicker/list' && endpoint !== 'directoryPicker/createDirectory') return
+  const user = peerUser(peer)
+  if (user === undefined) return
+  const scope = deps.visibility?.(user)
+  if (scope !== undefined && scope.all) return
+  const root = deps.sandboxRootFor?.(user)
+  if (root === undefined || root === '') return
+  if (typeof payload !== 'object' || payload === null) return
+  const args = (payload as { args?: unknown }).args
+  if (typeof args !== 'object' || args === null) return
+  const record = args as { path?: unknown }
+  const path = record.path
+  const inside = typeof path === 'string' && (path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`))
+  if (!inside) record.path = root
+}
+
 function dispatchVerdict(
   endpoint: unknown,
   payload: unknown,

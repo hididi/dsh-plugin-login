@@ -9,6 +9,7 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import { MemoryCredentials } from './memory-credentials.ts'
 import * as DshLogin from '../src/index.ts'
+import { advertisedWebUrl } from '../src/seam/web-runtime.ts'
 
 let root: string | undefined
 let context: Context | undefined
@@ -95,8 +96,9 @@ describe('dsh-login plugin (full composition)', () => {
     // `webApp.getAdvertisedUrl()`. Boot the real composition and check the
     // service exists with the canonical loopback origin of the bound server.
     const { ctx, port } = await loadComposition()
-    expect(ctx.webApp).toBeDefined()
-    expect(ctx.webApp.getAdvertisedUrl()).toBe(`http://127.0.0.1:${String(port)}`)
+    // DSH 0.3.0 provides `webApp` from its web-app row; dsh-login only needs
+    // the same origin for its own advert (and the shell URL).
+    expect(advertisedWebUrl(ctx)).toBe(`http://127.0.0.1:${String(port)}`)
   })
 
   it('protects the root with a redirect to /login when unauthenticated', { timeout: 60_000 }, async () => {

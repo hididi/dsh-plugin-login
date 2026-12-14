@@ -594,7 +594,6 @@ export async function* filterWorkspaceFollowFrames(
     // path is that account's directory — ownership records alone let an
     // unattributed/blank Session drag a foreign workspace into the tree.
     const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser
-    if (filterTarget !== undefined && deps.isOwner?.(filterTarget) === true) return true
     if (filterTarget !== undefined) {
       const root = deps.rootForUser?.(filterTarget)
       if (root !== undefined && root !== '') {
@@ -620,24 +619,10 @@ export async function* filterWorkspaceFollowFrames(
     return false
   }
 
-  // "Filtered to the owner" means no narrowing at all: his tree is complete,
-  // including the sessions inside each workspace.
-  // "Filtered to me" is not a narrowing: the caller sees exactly their own
-  // full view. This is cache-free (no owner derivation involved), so it cannot
-  // silently break the owner's tree.
-  const ownerView = (): boolean => {
-    const target = deps.viewFilterOf?.(user) ?? user.filterUser
-    if (target === undefined) return false
-    if (target === user.username) return true
-    return deps.isOwner?.(target) === true
-  }
-  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => {
-    if (ownerView()) return item
-    return {
-      ...item,
-      sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
-    }
-  }
+  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => ({
+    ...item,
+    sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
+  })
 
   const filteredBaseline = (owned: ReadonlySet<string>): WorkspaceFollowFrameLike => {
     const ids = order.length > 0 ? order : [...model.keys()]
@@ -650,8 +635,8 @@ export async function* filterWorkspaceFollowFrames(
       type: 'replace',
       value: {
         items,
-        archivedSessionIds: ownerView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
-        pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
+        archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
+        pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
       },
     }
   }
@@ -692,8 +677,8 @@ export async function* filterWorkspaceFollowFrames(
           value: {
             ...baseline,
             items,
-            archivedSessionIds: ownerView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
-            pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
+            archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
+            pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
           },
         }
         break
@@ -748,7 +733,7 @@ export async function* filterWorkspaceFollowFrames(
       }
       case 'pinned': {
         pinned = stringList(frame.pinnedSessionIds)
-        yield { type: 'pinned', pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)) }
+        yield { type: 'pinned', pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)) }
         break
       }
       default:

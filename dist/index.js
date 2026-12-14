@@ -2193,7 +2193,6 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
   const stringList = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
   const ownsWorkspace = (item, owned) => {
     const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser;
-    if (filterTarget !== void 0 && deps.isOwner?.(filterTarget) === true) return true;
     if (filterTarget !== void 0) {
       const root = deps.rootForUser?.(filterTarget);
       if (root !== void 0 && root !== "") {
@@ -2215,19 +2214,10 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
     }
     return false;
   };
-  const ownerView = () => {
-    const target = deps.viewFilterOf?.(user) ?? user.filterUser;
-    if (target === void 0) return false;
-    if (target === user.username) return true;
-    return deps.isOwner?.(target) === true;
-  };
-  const narrowItem = (item, owned) => {
-    if (ownerView()) return item;
-    return {
-      ...item,
-      sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
-    };
-  };
+  const narrowItem = (item, owned) => ({
+    ...item,
+    sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
+  });
   const filteredBaseline = (owned) => {
     const ids = order.length > 0 ? order : [...model.keys()];
     const items = [];
@@ -2239,8 +2229,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
       type: "replace",
       value: {
         items,
-        archivedSessionIds: ownerView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
-        pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
+        archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
+        pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
       }
     };
   };
@@ -2279,8 +2269,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
           value: {
             ...baseline,
             items,
-            archivedSessionIds: ownerView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
-            pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
+            archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
+            pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
           }
         };
         break;
@@ -2333,7 +2323,7 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
       }
       case "pinned": {
         pinned = stringList(frame.pinnedSessionIds);
-        yield { type: "pinned", pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId)) };
+        yield { type: "pinned", pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId)) };
         break;
       }
       default:
@@ -4135,15 +4125,6 @@ function apply(ctx, config) {
   const viewFilterOf = (username) => viewFilters.get(username);
   const roles = new RoleIndex(users);
   void roles.refresh();
-  for (const delay of [300, 700, 1500, 3e3]) {
-    const timer = setTimeout(() => {
-      if (roles.snapshot().refreshedAt === 0) void roles.refresh();
-    }, delay);
-    if (typeof timer.unref === "function") {
-      ;
-      timer.unref();
-    }
-  }
   const refreshRoles = () => roles.refresh();
   const ownership = new OwnershipIndex(join4(dataDir, "ownership.json"));
   const hosts = new TrustedHosts(join4(dataDir, "trusted-hosts.json"));

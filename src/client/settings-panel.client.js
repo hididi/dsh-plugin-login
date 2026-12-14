@@ -1585,8 +1585,15 @@ function (require) {
           }
           var applySidebar = function () {
             if (visible && regIcon === undefined) {
-              regFilter = sub.slots.register({ name: 'sidebar.session.action', locale: NS }, function (ownerProps) {
-                return h(SidebarFilter, Object.assign({}, ownerProps, { t: t }))
+              // 会话筛选: the funnel icon opens the account popover in place.
+              regFilter = sub.slots.register({
+                name: 'sidebar.panellist',
+                id: FILTER_PANEL_ID,
+                order: 21,
+                label: function () { return t('filter.nav') },
+                locale: NS,
+              }, function (slotProps) {
+                return h(FilterPanelIcon, Object.assign({}, slotProps, { t: t }))
               })
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',

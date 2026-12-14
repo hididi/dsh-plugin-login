@@ -2199,6 +2199,9 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
         const path = typeof item.path === "string" ? item.path : "";
         const prefix = root.endsWith("/") ? root : `${root}/`;
         if (path === root || path.startsWith(prefix)) return true;
+        const rootPath = deps.workspaceRootPath;
+        const insideAnyAccount = path !== "" && typeof rootPath === "string" && rootPath !== "" && (path === rootPath || path.startsWith(rootPath.endsWith("/") ? rootPath : `${rootPath}/`));
+        if (!insideAnyAccount) return deps.isOwner?.(filterTarget) === true;
         if (path !== "") return false;
       }
     }
@@ -4337,6 +4340,8 @@ function apply(ctx, config) {
       visibility: (user) => roles.visibilityOf(user.username, user.isAdmin),
       viewFilterOf: (user) => viewFilterOf(user.username),
       rootForUser: (username) => join4(workspaceRoot, sandboxSegment(username)),
+      workspaceRootPath: workspaceRoot,
+      isOwner: (username) => roles.snapshot().owner === username,
       visibleOwnedProvider
     };
     ctx.inject(["connection", "typertGateway"], (fork) => {

@@ -497,6 +497,8 @@ export function apply(ctx: Context, config: Config): void {
       visibility: (user: { username: string; isAdmin: boolean }) => roles.visibilityOf(user.username, user.isAdmin),
       viewFilterOf: (user: { username: string }) => viewFilterOf(user.username),
       rootForUser: (username: string) => join(workspaceRoot, sandboxSegment(username)),
+      workspaceRootPath: workspaceRoot,
+      isOwner: (username: string) => roles.snapshot().owner === username,
       visibleOwnedProvider,
     }
     ctx.inject(['connection', 'typertGateway'], (fork) => {

@@ -143,6 +143,10 @@ export interface DispatchGuardDeps {
   sandboxRootFor?: (user: PeerUser) => string | undefined
   /** Absolute workspace directory of an account (`<root>/<username>`). */
   rootForUser?: (username: string) => string
+  /** The provisioned workspace root (`<root>`); anything outside it is the owner's. */
+  workspaceRootPath?: string
+  /** Whether an account is the owner (the deployment's first admin). */
+  isOwner?: (username: string) => boolean
   /** Admin view filter keyed by the caller's username. */
   viewFilterOf?: (user: PeerUser) => string | undefined
 }
@@ -596,6 +600,12 @@ export async function* filterWorkspaceFollowFrames(
         const path = typeof item.path === 'string' ? item.path : ''
         const prefix = root.endsWith('/') ? root : `${root}/`
         if (path === root || path.startsWith(prefix)) return true
+        // A workspace outside every account directory (an arbitrary project
+        // folder) belongs to no ordinary user: it counts as the owner's.
+        const rootPath = deps.workspaceRootPath
+        const insideAnyAccount = path !== '' && typeof rootPath === 'string' && rootPath !== ''
+          && (path === rootPath || path.startsWith(rootPath.endsWith('/') ? rootPath : `${rootPath}/`))
+        if (!insideAnyAccount) return deps.isOwner?.(filterTarget) === true
         if (path !== '') return false
       }
     }

@@ -952,6 +952,14 @@ function (require) {
     var busy = busyState[0]
     var setBusy = busyState[1]
     var nameRef = useRef(null)
+    // The occupant stays mounted between opens: clear the previous attempt, or
+    // the second create is stuck behind a stale busy/error state.
+    useEffect(function () {
+      if (props.open !== true) return
+      setBusy(false)
+      setErr('')
+      setName('')
+    }, [props.open])
     // Focus the name field after the dialog settles. Layered targets because
     // neither React's autoFocus nor a single attribute survives every modal
     // implementation this bundle can load: ref → our marker → our form's input.

@@ -292,10 +292,28 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     deps.store.cleanup()
     const user = { username: session.user, isAdmin: session.isAdmin }
 
-    // Enforcement gates only bridge RPCs: the wire is POST-only, so GET/SSE
-    // paths (and WS upgrades, which do not ride this waterfall) pass through
-    // to upstream.
-    if (request.method !== 'POST') return next()
+    const scope = deps.visibility?.(user.username, user.isAdmin)
+
+    // Enforcement gates bridge RPCs, which are POST-only. GET/SSE carrier
+    // requests (and WS upgrades, which do not ride this waterfall) pass
+    // through — with one exception: the session-log export routes name a
+    // session in their query and stream that whole conversation, so their
+    // ownership is checked here for every tier. Without this a plain user —
+    // or a non-owner admin — could read any session's log by id.
+    if (request.method !== 'POST') {
+      const exported = exportedSessionId(request.url)
+      if (exported !== undefined && scope !== undefined) {
+        const owner = deps.ownership.lookup(exported)
+        // An unattributed id predates dsh-login's ownership index, so it cannot
+        // be another account's known session; every attributed id is checked
+        // against the caller's visibility scope (fail closed).
+        if (owner !== undefined && !scope.sees(owner)) {
+          deny403(response)
+          return
+        }
+      }
+      return next()
+    }
 
     // The owner (and every admin in a host without a role index) is never
     // restricted, but their created resources are still recorded (record-only
@@ -304,7 +322,6 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     // deployment-side remote guard resolve an admin session. An ordinary
     // admin keeps the full method surface but is narrowed to its visible
     // owners (itself + ordinary users), never another admin's sessions.
-    const scope = deps.visibility?.(user.username, user.isAdmin)
     if (user.isAdmin) {
       if (scope === undefined || scope.all) {
         const adminEndpoint = endpointFromUrl(request.url)
@@ -374,6 +391,17 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
       })
     }
     return next()
+  }
+}
+
+/** The `sessionId` a session-log export names in its query, when present. */
+function exportedSessionId(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined
+  try {
+    const value = new URL(url, 'http://localhost').searchParams.get('sessionId')
+    return value === null || value === '' ? undefined : value
+  } catch {
+    return undefined
   }
 }
 

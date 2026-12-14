@@ -596,6 +596,80 @@ describe('three-tier visibility (bridge wall)', () => {
     expect(asked).toEqual([['admin-a', 'alice', 'bob']])
   })
 
+  it('checks a session-log export GET against the caller’s visibility (foreign session denied)', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-admin-a', 'admin-a')
+    ownership.record('s-admin-b', 'admin-b')
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+
+    const foreign = fakeResponse()
+    const blocked = await wall(
+      fakeRequest(`dsh_session=${token}`, { method: 'GET', url: '/api/session/log/export?sessionId=s-admin-b' }),
+      foreign as never,
+      async () => 'inner',
+    )
+    expect(blocked).not.toBe('inner')
+    expect(foreign.status).toBe(403)
+
+    const own = fakeResponse()
+    const allowed = await wall(
+      fakeRequest(`dsh_session=${token}`, { method: 'GET', url: '/api/session/log/export?sessionId=s-admin-a' }),
+      own as never,
+      async () => 'inner',
+    )
+    expect(allowed).toBe('inner')
+    expect(own.status).toBeUndefined()
+  })
+
+  it('lets a non-owner admin export an ordinary user’s log', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-alice', 'alice')
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const res = fakeResponse()
+    const result = await wall(
+      fakeRequest(`dsh_session=${token}`, { method: 'GET', url: '/api/session/log/export?sessionId=s-alice' }),
+      res as never,
+      async () => 'inner',
+    )
+    expect(result).toBe('inner')
+    expect(res.status).toBeUndefined()
+  })
+
+  it('lets the owner export any session’s log', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-admin-b', 'admin-b')
+    const { token } = store.create('owner', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const res = fakeResponse()
+    const result = await wall(
+      fakeRequest(`dsh_session=${token}`, { method: 'GET', url: '/api/session/log/export?sessionId=s-admin-b' }),
+      res as never,
+      async () => 'inner',
+    )
+    expect(result).toBe('inner')
+    expect(res.status).toBeUndefined()
+  })
+
+  it('keeps an unattributed session’s log readable (predates the ownership index)', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    const { token } = store.create('alice', false)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const res = fakeResponse()
+    const result = await wall(
+      fakeRequest(`dsh_session=${token}`, { method: 'GET', url: '/api/session/log/export?sessionId=s-legacy' }),
+      res as never,
+      async () => 'inner',
+    )
+    expect(result).toBe('inner')
+    expect(res.status).toBeUndefined()
+  })
+
   it('leaves the owner’s list responses unfiltered (today’s admin path)', async () => {
     const store = new SessionStore(3600)
     const ownership = tierOwnership()

@@ -2418,8 +2418,18 @@ function createApiBridgeAuth(deps) {
     }
     deps.store.cleanup();
     const user = { username: session.user, isAdmin: session.isAdmin };
-    if (request.method !== "POST") return next();
     const scope = deps.visibility?.(user.username, user.isAdmin);
+    if (request.method !== "POST") {
+      const exported = exportedSessionId(request.url);
+      if (exported !== void 0 && scope !== void 0) {
+        const owner = deps.ownership.lookup(exported);
+        if (owner !== void 0 && !scope.sees(owner)) {
+          deny403(response);
+          return;
+        }
+      }
+      return next();
+    }
     if (user.isAdmin) {
       if (scope === void 0 || scope.all) {
         const adminEndpoint = endpointFromUrl(request.url);
@@ -2479,6 +2489,15 @@ function createApiBridgeAuth(deps) {
     }
     return next();
   };
+}
+function exportedSessionId(url) {
+  if (url === void 0) return void 0;
+  try {
+    const value = new URL(url, "http://localhost").searchParams.get("sessionId");
+    return value === null || value === "" ? void 0 : value;
+  } catch {
+    return void 0;
+  }
 }
 function store_verify(deps, token) {
   return deps.store.verify(token);

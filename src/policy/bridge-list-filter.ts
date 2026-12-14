@@ -236,7 +236,7 @@ export function filterSessionItemsValue(value: unknown, owned: ReadonlySet<strin
     if (typeof item !== 'object' || item === null) return undefined
     const sessionId = (item as { sessionId?: unknown }).sessionId
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
-    if (owned.has(sessionId)) items.push(item)
+    if (ownedHas(owned, sessionId)) items.push(item)
   }
   const filtered = { ...payload, items }
   if ((value as { result?: unknown }).result !== undefined) {
@@ -262,17 +262,30 @@ export function filterWorkspaceListValue(value: unknown, owned: ReadonlySet<stri
     if (typeof workspace !== 'object' || workspace === null) return undefined
     const sessionIds = (workspace as { sessionIds?: unknown }).sessionIds
     if (!Array.isArray(sessionIds)) return undefined
-    const kept = sessionIds.filter((id): id is string => typeof id === 'string' && owned.has(id))
+    const kept = sessionIds.filter((id): id is string => typeof id === 'string' && ownedHas(owned, id))
     if (kept.length > 0) items.push({ ...(workspace as Record<string, unknown>), sessionIds: kept })
   }
   const archivedSessionIds = record.archivedSessionIds.filter(
-    (id): id is string => typeof id === 'string' && owned.has(id),
+    (id): id is string => typeof id === 'string' && ownedHas(owned, id),
   )
   const filtered = { ...payload, items, archivedSessionIds }
   if ((value as { result?: unknown }).result !== undefined) {
     return { ...value, result: { ok: true, value: filtered } }
   }
   return filtered
+}
+
+/**
+ * Membership test that tolerates the id-spelling drift between ownership
+ * records (`<uuid>`) and the wire (`session-<uuid>`): either form matches.
+ * @param owned - ids attributed to the visible accounts.
+ * @param id - the session id from the wire.
+ * @returns whether the session belongs to a visible account.
+ */
+export function ownedHas(owned: ReadonlySet<string>, id: string): boolean {
+  if (owned.has(id)) return true
+  const bare = id.startsWith('session-') ? id.slice('session-'.length) : id
+  return owned.has(bare) || owned.has(`session-${bare}`)
 }
 
 /** Wire method returning the directory chooser's one-level listing. */

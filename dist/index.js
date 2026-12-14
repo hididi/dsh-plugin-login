@@ -1870,7 +1870,7 @@ function filterSessionItemsValue(value, owned) {
     if (typeof item !== "object" || item === null) return void 0;
     const sessionId = item.sessionId;
     if (typeof sessionId !== "string" || sessionId === "") return void 0;
-    if (owned.has(sessionId)) items.push(item);
+    if (ownedHas(owned, sessionId)) items.push(item);
   }
   const filtered = { ...payload, items };
   if (value.result !== void 0) {
@@ -1889,17 +1889,22 @@ function filterWorkspaceListValue(value, owned) {
     if (typeof workspace !== "object" || workspace === null) return void 0;
     const sessionIds = workspace.sessionIds;
     if (!Array.isArray(sessionIds)) return void 0;
-    const kept = sessionIds.filter((id) => typeof id === "string" && owned.has(id));
+    const kept = sessionIds.filter((id) => typeof id === "string" && ownedHas(owned, id));
     if (kept.length > 0) items.push({ ...workspace, sessionIds: kept });
   }
   const archivedSessionIds = record.archivedSessionIds.filter(
-    (id) => typeof id === "string" && owned.has(id)
+    (id) => typeof id === "string" && ownedHas(owned, id)
   );
   const filtered = { ...payload, items, archivedSessionIds };
   if (value.result !== void 0) {
     return { ...value, result: { ok: true, value: filtered } };
   }
   return filtered;
+}
+function ownedHas(owned, id) {
+  if (owned.has(id)) return true;
+  const bare = id.startsWith("session-") ? id.slice("session-".length) : id;
+  return owned.has(bare) || owned.has(`session-${bare}`);
 }
 var DIRECTORY_LIST_METHOD = "directoryPicker.list";
 function filterDirectoryListingValue(value, hidden) {
@@ -2187,13 +2192,13 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
     const workspaceOwner = deps.ownership.lookup(workspaceId);
     if (workspaceOwner !== void 0 && visibleOwners.has(workspaceOwner)) return true;
     for (const sessionId of stringList(item.sessionIds)) {
-      if (owned.has(sessionId)) return true;
+      if (ownedHas(owned, sessionId)) return true;
     }
     return false;
   };
   const narrowItem = (item, owned) => ({
     ...item,
-    sessionIds: stringList(item.sessionIds).filter((sessionId) => owned.has(sessionId))
+    sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
   });
   const filteredBaseline = (owned) => {
     const ids = order.length > 0 ? order : [...model.keys()];

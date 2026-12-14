@@ -54,7 +54,7 @@ import type { SessionStore } from '../state/session.ts'
 import type { OwnershipIndex } from '../state/ownership.ts'
 import { classifyWireMethod } from '../lib/api-filter.ts'
 import { collectIds, GUARDED_ID_FIELDS } from '../policy/remote-guard.ts'
-import { probeVisibleSessionIds } from '../policy/bridge-list-filter.ts'
+import { ownedHas, probeVisibleSessionIds } from '../policy/bridge-list-filter.ts'
 import type { SessionListSource } from '../policy/bridge-list-filter.ts'
 import type { Visibility } from '../policy/visibility.ts'
 
@@ -579,14 +579,14 @@ export async function* filterWorkspaceFollowFrames(
     const workspaceOwner = deps.ownership.lookup(workspaceId)
     if (workspaceOwner !== undefined && visibleOwners.has(workspaceOwner)) return true
     for (const sessionId of stringList(item.sessionIds)) {
-      if (owned.has(sessionId)) return true
+      if (ownedHas(owned, sessionId)) return true
     }
     return false
   }
 
   const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => ({
     ...item,
-    sessionIds: stringList(item.sessionIds).filter(sessionId => owned.has(sessionId)),
+    sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
   })
 
   const filteredBaseline = (owned: ReadonlySet<string>): WorkspaceFollowFrameLike => {

@@ -59,8 +59,12 @@ function makeCtx(options: {
   const stats = { registered: 0, unregistered: 0 }
   const base = {
     // Client services the panel may consume. uiWorkspace is optional: when
-    // absent the session browser falls back to copying the session id.
+    // absent the session browser falls back to copying the session id. It is
+    // reached through ctx.get (an undeclared property read throws in cordis).
     ...(options.uiWorkspace ? { uiWorkspace: options.uiWorkspace } : {}),
+    get(name: string): unknown {
+      return (base as unknown as Record<string, unknown>)[name]
+    },
     effect(fn: () => (() => void) | undefined): (() => void) | undefined {
       const dispose = fn()
       if (typeof dispose === 'function') disposers.push(dispose)

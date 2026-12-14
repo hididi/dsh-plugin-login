@@ -2345,6 +2345,9 @@ function createWebIdentity(ctx, store, options = {}) {
   return { peerForSession, authenticate, register, disposeAll };
 }
 
+// src/index.ts
+import { mkdir as mkdir6 } from "node:fs/promises";
+
 // src/seam/api-bridge-auth.ts
 import { Readable } from "node:stream";
 
@@ -3048,6 +3051,47 @@ function createSetupHandler(deps) {
     if (deps.autoTrust === true && deps.hosts !== void 0) learnRequestHost(req, deps.hosts);
     res.setHeader("Set-Cookie", buildCookieHeader(session.token, deps.sessionTtl));
     sendJson(res, 200, { ok: true });
+  };
+}
+var PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function createWorkspaceHandler(deps) {
+  return async (req, res) => {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { ok: false, error: { code: "method-not-allowed", message: "POST only" } });
+      return;
+    }
+    const token = extractSessionToken(req.headers.cookie);
+    const session = token === void 0 ? void 0 : deps.store.verify(token);
+    if (session === void 0) {
+      sendJson(res, 401, { error: "authentication required" });
+      return;
+    }
+    if (deps.createWorkspace === void 0) {
+      sendJson(res, 501, { ok: false, error: { code: "unavailable", message: "workspace creation unavailable" } });
+      return;
+    }
+    let name2 = "";
+    try {
+      const body = JSON.parse(await readBody(req));
+      if (typeof body.name === "string") name2 = body.name.trim();
+    } catch {
+    }
+    if (!PROJECT_NAME.test(name2)) {
+      sendJson(res, 400, {
+        ok: false,
+        error: { code: "bad-name", message: "\u9879\u76EE\u540D\u53EA\u80FD\u7528\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u70B9\u3001\u4E0B\u5212\u7EBF\u6216\u8FDE\u5B57\u7B26\uFF0C1-64 \u4F4D" }
+      });
+      return;
+    }
+    try {
+      const created = await deps.createWorkspace(session.user, name2);
+      sendJson(res, 200, { ok: true, path: created.path, workspaceId: created.workspaceId });
+    } catch (error) {
+      sendJson(res, 500, {
+        ok: false,
+        error: { code: "workspace-failed", message: error instanceof Error ? error.message : String(error) }
+      });
+    }
   };
 }
 
@@ -4054,7 +4098,23 @@ function apply(ctx, config) {
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
   const gatewayConfig = { ...config, distIndex };
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles };
+  const createProjectWorkspace = async (username, name2) => {
+    const registry = tryGetService(ctx, "workspaceRegistry");
+    if (registry === void 0) throw new Error("workspace registry unavailable");
+    const dir = join4(workspaceRoot, sandboxSegment(username), sandboxSegment(name2));
+    await mkdir6(dir, { recursive: true });
+    const workspace = await registry.create(dir, name2);
+    ownership.record(workspace.id, username);
+    const api = createHostSessionApi(ctx)();
+    const answer = await api?.sessions?.create?.({
+      rpcId: "dsh-login-project-workspace",
+      payload: { workspaceId: workspace.id }
+    });
+    const sessionId = answer?.result?.value?.sessionId;
+    if (typeof sessionId === "string" && sessionId !== "") ownership.record(sessionId, username);
+    return { path: dir, workspaceId: workspace.id };
+  };
+  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles, createWorkspace: createProjectWorkspace };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
   const workspaceRoot = config.workspaceRoot === "" ? join4(resolveDshHome(), "workspaces") : config.workspaceRoot;
   const provisioner = new DefaultWorkspaceProvisioner({
@@ -4098,6 +4158,12 @@ function apply(ctx, config) {
     auth: "anonymous",
     handler: createLoginHandler(loginDeps)
   }), "dsh-login: /api/auth/login");
+  ctx.effect(() => ctx.webServer.register({
+    kind: "exact",
+    path: "/api/auth/workspaces",
+    auth: "anonymous",
+    handler: createWorkspaceHandler(loginDeps)
+  }), "dsh-login: /api/auth/workspaces");
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",
     path: "/api/auth/logout",

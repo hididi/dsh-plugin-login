@@ -178,6 +178,12 @@ function (require) {
     'account.nav': '账户',
     'account.title': '账户',
     'account.intro': '当前登录的身份。修改密码或账户问题请联系管理员。',
+    'project.title': '新建项目工作区',
+    'project.intro': '工作区固定建在你自己的目录下，输入项目名即可，不需要选目录。',
+    'project.name': '项目名，例如 my-app',
+    'project.create': '创建',
+    'project.created': '已创建',
+    'project.failed': '创建失败',
     'account.logout': '退出登录',
     'col.username': '用户名',
     'col.lastLogin': '最后登录',
@@ -268,6 +274,12 @@ function (require) {
     'account.nav': 'Account',
     'account.title': 'Account',
     'account.intro': 'Your signed-in identity. Contact an administrator for password or account issues.',
+    'project.title': 'New project workspace',
+    'project.intro': 'Workspaces stay inside your own directory: type a project name, no directory picker.',
+    'project.name': 'Project name, e.g. my-app',
+    'project.create': 'Create',
+    'project.created': 'Created',
+    'project.failed': 'Could not create',
     'account.logout': 'Log out',
     'col.username': 'Username',
     'col.lastLogin': 'Last login',
@@ -629,7 +641,7 @@ function (require) {
     }
 
     var openSession = function (sessionId) {
-      var workspace = ctx !== null && ctx !== undefined ? ctx.uiWorkspace : undefined
+      var workspace = ctx !== null && ctx !== undefined && typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined
       if (workspace !== null && workspace !== undefined && typeof workspace.openSession === 'function') {
         try {
           var result = workspace.openSession(sessionId)
@@ -734,12 +746,61 @@ function (require) {
   }
 
   /** Ordinary-user section: identity + logout. */
+  /**
+   * Ordinary accounts cannot browse the host filesystem (that is the owner's
+   * privilege), so they create a project workspace by NAME under their own
+   * directory: <workspaces>/<username>/<name>.
+   */
+  function ProjectCard(props) {
+    var t = props.t
+    var nameState = useState('')
+    var name = nameState[0]
+    var setName = nameState[1]
+    var noticeState = useState({ kind: '', text: '' })
+    var notice = noticeState[0]
+    var setNotice = noticeState[1]
+    var busyState = useState(false)
+    var busy = busyState[0]
+    var setBusy = busyState[1]
+    var create = function (event) {
+      if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()
+      if (busy || name.trim() === '') return
+      setBusy(true)
+      setNotice({ kind: '', text: '' })
+      void api('/api/auth/workspaces', 'POST', { name: name.trim() }).then(function (result) {
+        setBusy(false)
+        if (result.ok !== true) {
+          setNotice({ kind: 'error', text: (result.error && result.error.message) || t('project.failed') })
+          return
+        }
+        setName('')
+        setNotice({ kind: 'success', text: t('project.created') + ' · ' + (result.path || name.trim()) })
+      }, function (err) {
+        setBusy(false)
+        setNotice({ kind: 'error', text: t('project.failed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+      })
+    }
+    return h('section', { className: 'dshlu-card dshlu-project' },
+      h('h2', { className: 'dshlu-title' }, t('project.title')),
+      h('p', { className: 'dshlu-intro' }, t('project.intro')),
+      h('form', { className: 'dshlu-fields', onSubmit: create },
+        h(Input, {
+          placeholder: t('project.name'),
+          value: name,
+          autoComplete: 'off',
+          onChange: function (e) { setName(e.target.value) },
+        }),
+        h(Button, { variant: 'primary', size: 'sm', type: 'submit', disabled: busy }, t('project.create'))),
+      h('p', { className: 'dshlu-notice' + (notice.kind === 'error' ? ' dshlu-notice--error' : notice.kind === 'success' ? ' dshlu-notice--success' : '') }, notice.text))
+  }
+
   function AccountPanel(props) {
     var t = props.t
     return h('div', { className: 'dshlu-section' },
       h('h2', { className: 'dshlu-title' }, t('account.title')),
       h('p', { className: 'dshlu-intro' }, t('account.intro')),
-      AccountBar(t, props.me))
+      AccountBar(t, props.me),
+      h(ProjectCard, { t: t }))
   }
 
   /** Admin section: user table + create card + dialogs + account bar. */

@@ -12,8 +12,8 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { MemoryCredentials } from './memory-credentials.ts'
 import { SessionStore } from '../src/state/session.ts'
 import { UserStore } from '../src/state/users.ts'
-import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from '../src/http/login-api.ts'
-import { COOKIE_NAME, extractSessionToken } from '../src/lib/auth.ts'
+import { createLoginHandler, createWorkspaceHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from '../src/http/login-api.ts'
+import { COOKIE_NAME, buildCookieHeader, extractSessionToken } from '../src/lib/auth.ts'
 import { TrustedHosts } from '../src/state/hosts.ts'
 
 let root: string | undefined
@@ -330,5 +330,61 @@ describe('GET /logout', () => {
     expect(status).toBe(403)
     expect(setCookie).toBeUndefined()
     expect(store.verify(token)).toBeDefined()
+  })
+})
+
+describe('POST /api/auth/workspaces (project workspace by name)', () => {
+  const makeDeps = (created: string[]) => {
+    const store = new SessionStore(3600)
+    const { token } = store.create('alice', false)
+    return {
+      token,
+      deps: {
+        users: {} as never,
+        store,
+        sessionTtl: 3600,
+        createWorkspace: async (username: string, name: string) => {
+          created.push(username + '/' + name)
+          return { path: '/ws/' + username + '/' + name, workspaceId: 'w-' + name }
+        },
+      } as never,
+    }
+  }
+  const request = (token: string | undefined, body: unknown) => ({
+    method: 'POST',
+    headers: token === undefined ? {} : { cookie: buildCookieHeader(token) },
+    async *[Symbol.asyncIterator]() { yield JSON.stringify(body) },
+  })
+  const response = () => {
+    const res = { status: 0, body: '', writeHead(n: number) { res.status = n; return res }, end(b?: string) { res.body = b ?? ''; return res }, setHeader() { return res } }
+    return res
+  }
+
+  it('creates the workspace under the caller’s own name', async () => {
+    const created: string[] = []
+    const { token, deps } = makeDeps(created)
+    const res = response()
+    await createWorkspaceHandler(deps)(request(token, { name: 'my-app' }) as never, res as never)
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, path: '/ws/alice/my-app' })
+    expect(created).toEqual(['alice/my-app'])
+  })
+
+  it('rejects a name that could escape the directory', async () => {
+    const created: string[] = []
+    const { token, deps } = makeDeps(created)
+    for (const name of ['../etc', 'a/b', '', '.hidden']) {
+      const res = response()
+      await createWorkspaceHandler(deps)(request(token, { name }) as never, res as never)
+      expect(res.status).toBe(400)
+    }
+    expect(created).toEqual([])
+  })
+
+  it('requires a live session', async () => {
+    const { deps } = makeDeps([])
+    const res = response()
+    await createWorkspaceHandler(deps)(request(undefined, { name: 'x' }) as never, res as never)
+    expect(res.status).toBe(401)
   })
 })

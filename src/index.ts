@@ -18,13 +18,14 @@ import { applyWithRetry, RemoteWebUiCompat, type RemoteWebUiCompatDeps } from '.
 import { createGatewayHandler } from './seam/gateway.ts'
 import { createRootRouteListener } from './seam/root-route.ts'
 import { createWebIdentity, sessionFromHeaders, type ConnectionLike, type HeaderSource, type WebIdentity } from './seam/web-auth.ts'
+import { mkdir } from 'node:fs/promises'
 import { createApiBridgeAuth } from './seam/api-bridge-auth.ts'
 import { installAdmitShadow, installDispatchShadows, type DispatchGuardDeps } from './seam/dispatch-guard.ts'
 import { WIRE_SURFACE_DSH_VERSION } from './lib/api-filter.ts'
 import { DefaultWorkspaceProvisioner, sandboxSegment, type WorkspaceRegistryLike } from './state/provision.ts'
 import { createHostSessionApi, createHostSessionSource, tryGetService } from './seam/host-session-access.ts'
 import { probeOwnedSessionIds, probeVisibleSessionIds } from './policy/bridge-list-filter.ts'
-import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './http/login-api.ts'
+import { createLoginHandler, createWorkspaceHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './http/login-api.ts'
 import { createAdminRoutes } from './http/admin-api.ts'
 import { renderLoginPage, renderSetupPage } from './http/login-page.ts'
 import { provideWebRuntime, resolveDistIndex } from './seam/web-runtime.ts'
@@ -176,7 +177,26 @@ export function apply(ctx: Context, config: Config): void {
   })
   const distIndex = config.distIndex === '' ? resolveDistIndex() : config.distIndex
   const gatewayConfig = { ...config, distIndex }
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles }
+  // B+: ordinary accounts add a project workspace by name under their own
+  // directory (they never browse the host filesystem). The directory, the
+  // registry row and the starter session all belong to that account.
+  const createProjectWorkspace = async (username: string, name: string): Promise<{ path?: string, workspaceId?: string }> => {
+    const registry = tryGetService<WorkspaceRegistryLike>(ctx, 'workspaceRegistry')
+    if (registry === undefined) throw new Error('workspace registry unavailable')
+    const dir = join(workspaceRoot, sandboxSegment(username), sandboxSegment(name))
+    await mkdir(dir, { recursive: true })
+    const workspace = await registry.create(dir, name)
+    ownership.record(workspace.id, username)
+    const api = createHostSessionApi(ctx)()
+    const answer = await api?.sessions?.create?.({
+      rpcId: 'dsh-login-project-workspace',
+      payload: { workspaceId: workspace.id },
+    })
+    const sessionId = answer?.result?.value?.sessionId
+    if (typeof sessionId === 'string' && sessionId !== '') ownership.record(sessionId, username)
+    return { path: dir, workspaceId: workspace.id }
+  }
+  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles, createWorkspace: createProjectWorkspace }
 
   // Capture the webRuntime LAN literals so the /api takeover trusts the
   // bound LAN addresses automatically (the shipped connection row read them
@@ -246,6 +266,12 @@ export function apply(ctx: Context, config: Config): void {
     auth: 'anonymous',
     handler: createLoginHandler(loginDeps),
   }), 'dsh-login: /api/auth/login')
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/api/auth/workspaces',
+    auth: 'anonymous',
+    handler: createWorkspaceHandler(loginDeps),
+  }), 'dsh-login: /api/auth/workspaces')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/api/auth/logout',

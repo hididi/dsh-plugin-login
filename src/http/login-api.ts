@@ -37,6 +37,11 @@ export interface LoginDeps {
   /** Whether auto-learning a successful login's Host is enabled (config.autoTrustHosts). */
   autoTrust?: boolean
   /**
+   * Create a project workspace under the caller's own directory. Absent when no
+   * workspace registry is composed (tests, minimal hosts).
+   */
+  createWorkspace?: (username: string, name: string) => Promise<{ path?: string, workspaceId?: string }>
+  /**
    * Fired after a successful login/setup so the role cache learns the account
    * before the session is minted. Best-effort: a refresh failure never fails
    * the login (the previous snapshot stays in force).
@@ -182,5 +187,53 @@ export function createSetupHandler(deps: LoginDeps): WebRoute['handler'] {
     if (deps.autoTrust === true && deps.hosts !== undefined) learnRequestHost(req, deps.hosts)
     res.setHeader('Set-Cookie', buildCookieHeader(session.token, deps.sessionTtl))
     sendJson(res, 200, { ok: true })
+  }
+}
+
+/** Project-name grammar: one path segment, no separators, no dotfiles tricks. */
+const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/**
+ * Create the POST /api/auth/workspaces handler: an ordinary account adds a
+ * project workspace under its own directory by name. The directory is never
+ * chosen by the client — the host derives it from the session identity.
+ */
+export function createWorkspaceHandler(deps: LoginDeps): WebRoute['handler'] {
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: { code: 'method-not-allowed', message: 'POST only' } })
+      return
+    }
+    const token = extractSessionToken(req.headers.cookie)
+    const session = token === undefined ? undefined : deps.store.verify(token)
+    if (session === undefined) {
+      sendJson(res, 401, { error: 'authentication required' })
+      return
+    }
+    if (deps.createWorkspace === undefined) {
+      sendJson(res, 501, { ok: false, error: { code: 'unavailable', message: 'workspace creation unavailable' } })
+      return
+    }
+    let name = ''
+    try {
+      const body = JSON.parse(await readBody(req)) as { name?: unknown }
+      if (typeof body.name === 'string') name = body.name.trim()
+    } catch { /* handled by the grammar check */ }
+    if (!PROJECT_NAME.test(name)) {
+      sendJson(res, 400, {
+        ok: false,
+        error: { code: 'bad-name', message: '项目名只能用字母、数字、点、下划线或连字符，1-64 位' },
+      })
+      return
+    }
+    try {
+      const created = await deps.createWorkspace(session.user, name)
+      sendJson(res, 200, { ok: true, path: created.path, workspaceId: created.workspaceId })
+    } catch (error) {
+      sendJson(res, 500, {
+        ok: false,
+        error: { code: 'workspace-failed', message: error instanceof Error ? error.message : String(error) },
+      })
+    }
   }
 }

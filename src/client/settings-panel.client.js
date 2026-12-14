@@ -140,7 +140,7 @@ function (require) {
    centred column with viewport-scaled page insets, section blocks, stat tiles
    and a card grid — otherwise a 720px list pinned to the left edge of a wide
    main area is exactly the "ugly" state this replaces. */
-.dshlu-page { display: flex; flex-direction: column; align-items: center; box-sizing: border-box; width: 100%; min-height: 100%; padding: 0 clamp(16px, 3vw, 36px); color: var(--dsw-alias-label-primary); }
+.dshlu-page { display: flex; flex-direction: column; align-items: center; box-sizing: border-box; width: 100%; max-height: 100%; overflow-y: auto; min-height: 100%; padding: 0 clamp(16px, 3vw, 36px); color: var(--dsw-alias-label-primary); }
 .dshlu-pagecol { display: flex; flex-direction: column; gap: 20px; box-sizing: border-box; width: 100%; max-width: 1040px; padding: 30px 0 44px; }
 .dshlu-hero { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .dshlu-heroTitle { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -0.01em; }
@@ -1358,7 +1358,9 @@ function (require) {
           h('div', null, t('col.lastLogin')),
           h('div', null, t('col.status')),
           h('div', null, t('col.actions'))),
-        list.users.map(function (u) {
+        list.users.slice().sort(function (a, b) {
+          return new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' }).compare(String(a.username), String(b.username))
+        }).map(function (u) {
           return h('div', { key: u.username, className: 'dshlu-row' + (u.disabled ? ' dshlu-row--disabled' : '') },
             h('div', { className: 'dshlu-cell dshlu-name' },
               h('span', { className: 'dshlu-avatar', 'aria-hidden': 'true' }, u.username.slice(0, 1).toUpperCase()),

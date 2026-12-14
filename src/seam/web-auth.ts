@@ -92,7 +92,7 @@ export function sessionFromHeaders(
   if (token === undefined) return undefined
   const session = store.verify(token)
   if (session === undefined) return undefined
-  return { token, user: { username: session.user, isAdmin: session.isAdmin } }
+  return { token, user: { username: session.user, isAdmin: session.isAdmin, ...(session.filterUser === undefined ? {} : { filterUser: session.filterUser }) } }
 }
 
 /**

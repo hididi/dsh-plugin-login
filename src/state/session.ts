@@ -5,6 +5,8 @@ import { dirname } from 'node:path'
 
 /** One created login session: token, owning user, and expiry timestamps. */
 export interface Session {
+  /** Admin-only view filter: show just this account's workspaces/sessions. */
+  filterUser?: string
   token: string
   user: string
   isAdmin: boolean
@@ -60,6 +62,19 @@ export class SessionStore {
       return undefined
     }
     return session
+  }
+
+  /**
+   * Set or clear the admin view filter on a live login session (the sidebar
+   * shows only that account's workspaces/sessions). Unknown tokens are a no-op.
+   */
+  setFilterUser(token: string, username: string | null): boolean {
+    const session = this.store.get(token)
+    if (session === undefined) return false
+    if (username === null || username === '') delete session.filterUser
+    else session.filterUser = username
+    this.scheduleSave()
+    return true
   }
 
   /** Remove a session. Revoking an unknown token is a no-op. */

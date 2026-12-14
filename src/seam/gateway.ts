@@ -254,7 +254,7 @@ export function createGatewayHandler(
     const pagePeer = admitted ?? (
       token === undefined
         ? undefined
-        : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin })
+        : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin, ...(session.filterUser === undefined ? {} : { filterUser: session.filterUser }) })
     )
     // Whole-UI role gating (config.uiRoleGate): an ordinary user's index
     // ships with the admin-only client bundles removed from the boot graph,

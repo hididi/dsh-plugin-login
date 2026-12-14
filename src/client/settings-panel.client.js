@@ -213,6 +213,8 @@ function (require) {
     'sessions.empty': '暂无可见用户',
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
+    'sessions.filterBy': '侧边栏只显示：',
+    'sessions.filterAll': '全部用户（默认）',
     'sessions.running': '运行中',
     'sessions.updatedAt': '更新于',
     'sessions.open': '打开会话',
@@ -313,6 +315,8 @@ function (require) {
     'sessions.empty': 'No visible users',
     'sessions.noSessions': 'No sessions for this user',
     'sessions.error': 'Failed to load sessions',
+    'sessions.filterBy': 'Sidebar shows:',
+    'sessions.filterAll': 'Everyone (default)',
     'sessions.running': 'running',
     'sessions.updatedAt': 'updated',
     'sessions.open': 'Open session',
@@ -665,6 +669,34 @@ function (require) {
     }, [])
     useEffect(function () { refresh() }, [refresh])
     var switchWorkspace = makeWorkspaceSwitch(ctx, t, setNotice)
+    var filterState = useState('')
+    var viewFilter = filterState[0]
+    var setViewFilter = filterState[1]
+    var applyViewFilter = function (username) {
+      setViewFilter(username)
+      void api('/api/auth/admin/view-filter', 'POST', { username: username === '' ? null : username }).then(function (result) {
+        if (result.ok !== true) {
+          setNotice({ kind: 'error', text: (result.error && result.error.message) || t('sessions.error') })
+          return
+        }
+        // The sidebar is fed by a live stream; reload so it re-baselines under
+        // the new filter.
+        if (typeof window !== 'undefined' && typeof window.location.reload === 'function') window.location.reload()
+      }, function (failure) {
+        setNotice({ kind: 'error', text: (failure instanceof Error ? failure.message : String(failure)) })
+      })
+    }
+    var filterSelect = h('label', { className: 'dshlu-filter' },
+      h('span', null, t('sessions.filterBy')),
+      h('select', {
+        'data-view-filter': '',
+        value: viewFilter,
+        onChange: function (e) { applyViewFilter(e.target.value) },
+      },
+        h('option', { value: '' }, t('sessions.filterAll')),
+        (data.users || []).map(function (user) {
+          return h('option', { key: user.username, value: user.username }, user.username)
+        })))
 
     var copySessionId = function (sessionId) {
       var clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
@@ -781,12 +813,14 @@ function (require) {
           h('h2', { className: 'dshlu-blockTitle' }, t('sessions.title')),
           loadNote),
         intro,
+        filterSelect,
         noticeLine,
         body)
     }
     return h('div', { className: 'dshlu-card', 'data-block': 'sessions' },
       h('h3', null, t('sessions.title')),
       intro,
+      filterSelect,
       noticeLine,
       body)
   }

@@ -60,6 +60,18 @@ var SessionStore = class {
     }
     return session;
   }
+  /**
+   * Set or clear the admin view filter on a live login session (the sidebar
+   * shows only that account's workspaces/sessions). Unknown tokens are a no-op.
+   */
+  setFilterUser(token, username) {
+    const session = this.store.get(token);
+    if (session === void 0) return false;
+    if (username === null || username === "") delete session.filterUser;
+    else session.filterUser = username;
+    this.scheduleSave();
+    return true;
+  }
   /** Remove a session. Revoking an unknown token is a no-op. */
   revoke(token) {
     if (this.store.delete(token)) this.scheduleSave();
@@ -1605,7 +1617,7 @@ function createGatewayHandler(ctx, config, store, identity) {
     }
     store.cleanup();
     const rawPath = new URL(req.url ?? "/", "http://x").pathname;
-    const pagePeer = admitted ?? (token === void 0 ? void 0 : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin }));
+    const pagePeer = admitted ?? (token === void 0 ? void 0 : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin, ...session.filterUser === void 0 ? {} : { filterUser: session.filterUser } }));
     const render = config.uiRoleGate && !session.isAdmin ? async () => applyUiGate(await renderIndex(pagePeer)) : async () => renderIndex(pagePeer);
     await serveStatic(
       decodeURIComponent(rawPath),
@@ -1949,11 +1961,14 @@ function peerUser(peer) {
   const role = user.role;
   const taggedUser = { username, isAdmin: user.isAdmin === true };
   if (role === "owner" || role === "admin" || role === "user") taggedUser.role = role;
+  const filter = user.filterUser;
+  if (typeof filter === "string" && filter !== "") taggedUser.filterUser = filter;
   return taggedUser;
 }
 function withRole(user, deps) {
   if (user.role !== void 0) return user;
-  const scope = deps.visibility?.(user);
+  const filter = user.filterUser;
+  const scope = filter !== void 0 ? { all: false, owners: /* @__PURE__ */ new Set([filter]), sees: (owner) => owner === filter } : deps.visibility?.(user);
   if (scope === void 0) return user;
   return { ...user, role: scope.all ? "owner" : user.isAdmin ? "admin" : "user" };
 }
@@ -1977,7 +1992,7 @@ function installAdmitShadow(connection, deps, warn) {
     if (token !== void 0) {
       const session = deps.store.verify(token);
       if (session !== void 0) {
-        const user = withRole({ username: session.user, isAdmin: session.isAdmin }, deps);
+        const user = withRole({ username: session.user, isAdmin: session.isAdmin, ...session.filterUser === void 0 ? {} : { filterUser: session.filterUser } }, deps);
         return { ...admission, peer: wrapTagged(admission.peer, user, token, wrappers) };
       }
     }
@@ -2311,7 +2326,7 @@ function sessionFromHeaders(headers, store) {
   if (token === void 0) return void 0;
   const session = store.verify(token);
   if (session === void 0) return void 0;
-  return { token, user: { username: session.user, isAdmin: session.isAdmin } };
+  return { token, user: { username: session.user, isAdmin: session.isAdmin, ...session.filterUser === void 0 ? {} : { filterUser: session.filterUser } } };
 }
 function createWebIdentity(ctx, store, options = {}) {
   const peers = /* @__PURE__ */ new Map();
@@ -2489,8 +2504,9 @@ function createApiBridgeAuth(deps) {
     }
     deps.store.cleanup();
     const user = { username: session.user, isAdmin: session.isAdmin };
+    const viewFilter = session.isAdmin && session.filterUser !== void 0 && session.filterUser !== "" ? session.filterUser : void 0;
     if (deps.ensureRoles !== void 0) await deps.ensureRoles();
-    const scope = deps.visibility?.(user.username, user.isAdmin);
+    const scope = viewFilter === void 0 ? deps.visibility?.(user.username, user.isAdmin) : { all: false, owners: /* @__PURE__ */ new Set([viewFilter]), sees: (owner) => owner === viewFilter };
     if (request.method !== "POST") {
       const exported = exportedSessionId(request.url);
       if (exported !== void 0 && scope !== void 0) {
@@ -3315,7 +3331,26 @@ function createAdminRoutes(deps) {
     sidebarSetting.set(body.enabled);
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() });
   } };
-  const routes = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute];
+  const viewFilterRoute = { kind: "exact", path: "/api/auth/admin/view-filter", handler: async (req, res) => {
+    if (requireAdmin(deps, req, res) === void 0) return;
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    const body = await readJsonObject(req);
+    if (body === null) return sendJson(res, 400, { error: "bad request" });
+    const raw = body.username;
+    if (raw !== null && raw !== void 0 && typeof raw !== "string") return sendJson(res, 400, { error: "bad request" });
+    const token = extractSessionToken(req.headers.cookie);
+    if (token === void 0) return sendJson(res, 401, { error: "authentication required" });
+    const username = typeof raw === "string" && raw !== "" ? raw : null;
+    if (username !== null) {
+      const accounts = await deps.users.list();
+      if (!accounts.some((record) => record.username === username)) {
+        return sendJson(res, 404, { ok: false, error: { code: "unknown-user", message: "unknown user" } });
+      }
+    }
+    deps.store.setFilterUser(token, username);
+    return sendJson(res, 200, { ok: true, username });
+  } };
+  const routes = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute, viewFilterRoute];
   if (hostsRoute !== void 0) routes.push(hostsRoute);
   if (settingRoute !== void 0) routes.push(settingRoute);
   if (remoteSettingRoute !== void 0) routes.push(remoteSettingRoute);

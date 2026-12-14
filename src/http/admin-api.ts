@@ -394,7 +394,29 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() })
   } }
 
-  const routes: WebRoute[] = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute]
+  // Admin view filter: the sidebar (workspace.follow + list responses) shows
+  // only this account until the filter is cleared.
+  const viewFilterRoute: WebRoute = { kind: 'exact', path: '/api/auth/admin/view-filter', handler: async (req, res) => {
+    if (requireAdmin(deps, req, res) === undefined) return
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' })
+    const body = await readJsonObject(req)
+    if (body === null) return sendJson(res, 400, { error: 'bad request' })
+    const raw = body.username
+    if (raw !== null && raw !== undefined && typeof raw !== 'string') return sendJson(res, 400, { error: 'bad request' })
+    const token = extractSessionToken(req.headers.cookie)
+    if (token === undefined) return sendJson(res, 401, { error: 'authentication required' })
+    const username = typeof raw === 'string' && raw !== '' ? raw : null
+    if (username !== null) {
+      const accounts = await deps.users.list()
+      if (!accounts.some(record => record.username === username)) {
+        return sendJson(res, 404, { ok: false, error: { code: 'unknown-user', message: 'unknown user' } })
+      }
+    }
+    deps.store.setFilterUser(token, username)
+    return sendJson(res, 200, { ok: true, username })
+  } }
+
+  const routes: WebRoute[] = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute, viewFilterRoute]
   if (hostsRoute !== undefined) routes.push(hostsRoute)
   if (settingRoute !== undefined) routes.push(settingRoute)
   if (remoteSettingRoute !== undefined) routes.push(remoteSettingRoute)

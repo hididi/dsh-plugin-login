@@ -73,6 +73,8 @@ const PEER_USER: unique symbol = Symbol('dsh-login.peer-user')
 export interface PeerUser {
   username: string
   isAdmin: boolean
+  /** Admin view filter: the sidebar shows only this account's resources. */
+  filterUser?: string
   /**
    * The tier resolved at admission from the role index. Optional because
    * legacy compositions (and the rc.5 admit path) only know `isAdmin`; the
@@ -182,6 +184,8 @@ export function peerUser(peer: unknown): PeerUser | undefined {
   const role = (user as { role?: unknown }).role
   const taggedUser: PeerUser = { username, isAdmin: user.isAdmin === true }
   if (role === 'owner' || role === 'admin' || role === 'user') taggedUser.role = role
+  const filter = (user as { filterUser?: unknown }).filterUser
+  if (typeof filter === 'string' && filter !== '') taggedUser.filterUser = filter
   return taggedUser
 }
 
@@ -195,7 +199,10 @@ export function peerUser(peer: unknown): PeerUser | undefined {
  */
 function withRole(user: PeerUser, deps: DispatchGuardDeps): PeerUser {
   if (user.role !== undefined) return user
-  const scope = deps.visibility?.(user)
+  const filter = user.filterUser
+  const scope = filter !== undefined
+    ? { all: false, owners: new Set([filter]), sees: (owner: string | undefined) => owner === filter }
+    : deps.visibility?.(user)
   if (scope === undefined) return user
   return { ...user, role: scope.all ? 'owner' : (user.isAdmin ? 'admin' : 'user') }
 }
@@ -206,7 +213,7 @@ export function userFromRequest(request: Pick<IncomingMessage, 'headers'>, store
   if (token === undefined) return undefined
   const session = store.verify(token)
   if (session === undefined) return undefined
-  return { username: session.user, isAdmin: session.isAdmin }
+  return { username: session.user, isAdmin: session.isAdmin, ...(session.filterUser === undefined ? {} : { filterUser: session.filterUser }) }
 }
 
 /**
@@ -247,7 +254,7 @@ export function installAdmitShadow(
     if (token !== undefined) {
       const session = deps.store.verify(token)
       if (session !== undefined) {
-        const user = withRole({ username: session.user, isAdmin: session.isAdmin }, deps)
+        const user = withRole({ username: session.user, isAdmin: session.isAdmin, ...(session.filterUser === undefined ? {} : { filterUser: session.filterUser }) }, deps)
         return { ...admission, peer: wrapTagged(admission.peer, user, token, wrappers) }
       }
     }

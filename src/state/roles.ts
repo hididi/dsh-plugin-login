@@ -123,6 +123,17 @@ export class RoleIndex {
     return scopeOf(this.viewerOf(username, isAdmin), this.current.roles)
   }
 
+  /**
+   * Load the snapshot if it was never refreshed. Boot-time refresh is
+   * fire-and-forget and can lose a race with the credential service, which
+   * left the cache empty — nobody was the owner and every filtered list
+   * collapsed to zero rows. Async seams await this before deciding.
+   */
+  async ensureLoaded(): Promise<void> {
+    if (this.current.refreshedAt !== 0) return
+    await this.refresh()
+  }
+
   /** The current snapshot (replaced, never mutated, by `refresh`). */
   snapshot(): RoleSnapshot {
     return this.current

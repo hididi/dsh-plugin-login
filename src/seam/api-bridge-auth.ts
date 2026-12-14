@@ -136,6 +136,8 @@ export interface ApiBridgeAuthDeps {
    * listing unfiltered.
    */
   hiddenWorkspaceDirs?: (scope: Visibility) => ReadonlySet<string>
+  /** Load the role cache if it is still empty (boot refresh can lose a race). */
+  ensureRoles?: () => Promise<void>
   /** The absolute directory this account is confined to in the directory chooser. */
   workspaceRootOf?: (username: string, isAdmin: boolean) => string | undefined
   /**
@@ -324,6 +326,7 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     deps.store.cleanup()
     const user = { username: session.user, isAdmin: session.isAdmin }
 
+    if (deps.ensureRoles !== undefined) await deps.ensureRoles()
     const scope = deps.visibility?.(user.username, user.isAdmin)
 
     // The directory chooser is confined on the RESPONSE (the tee below): the

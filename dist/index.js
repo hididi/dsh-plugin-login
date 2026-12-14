@@ -356,6 +356,16 @@ var RoleIndex = class {
   visibilityOf(username, isAdmin) {
     return visibilityOf(this.viewerOf(username, isAdmin), this.current.roles);
   }
+  /**
+   * Load the snapshot if it was never refreshed. Boot-time refresh is
+   * fire-and-forget and can lose a race with the credential service, which
+   * left the cache empty — nobody was the owner and every filtered list
+   * collapsed to zero rows. Async seams await this before deciding.
+   */
+  async ensureLoaded() {
+    if (this.current.refreshedAt !== 0) return;
+    await this.refresh();
+  }
   /** The current snapshot (replaced, never mutated, by `refresh`). */
   snapshot() {
     return this.current;
@@ -2479,6 +2489,7 @@ function createApiBridgeAuth(deps) {
     }
     deps.store.cleanup();
     const user = { username: session.user, isAdmin: session.isAdmin };
+    if (deps.ensureRoles !== void 0) await deps.ensureRoles();
     const scope = deps.visibility?.(user.username, user.isAdmin);
     if (request.method !== "POST") {
       const exported = exportedSessionId(request.url);
@@ -4182,6 +4193,7 @@ function apply(ctx, config) {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        ensureRoles: () => roles.ensureLoaded(),
         // Read the account's own directory straight from the filesystem: the
         // gateway round-trip was fragile (a failed invoke returned undefined and
         // the chooser fell back to the host home again).

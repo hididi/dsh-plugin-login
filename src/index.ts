@@ -410,8 +410,9 @@ export function apply(ctx: Context, config: Config): void {
         quietDenials: config.quietDenials,
         ownedProvider,
         visibility,
-        visibleOwnedProvider,
+        visibleOwnedProvider: visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        ensureRoles: () => roles.ensureLoaded(),
         // Read the account's own directory straight from the filesystem: the
         // gateway round-trip was fragile (a failed invoke returned undefined and
         // the chooser fell back to the host home again).

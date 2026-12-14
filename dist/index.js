@@ -2217,7 +2217,9 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
   };
   const ownerView = () => {
     const target = deps.viewFilterOf?.(user) ?? user.filterUser;
-    return target !== void 0 && deps.isOwner?.(target) === true;
+    if (target === void 0) return false;
+    if (target === user.username) return true;
+    return deps.isOwner?.(target) === true;
   };
   const narrowItem = (item, owned) => {
     if (ownerView()) return item;

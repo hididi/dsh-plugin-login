@@ -622,9 +622,14 @@ export async function* filterWorkspaceFollowFrames(
 
   // "Filtered to the owner" means no narrowing at all: his tree is complete,
   // including the sessions inside each workspace.
+  // "Filtered to me" is not a narrowing: the caller sees exactly their own
+  // full view. This is cache-free (no owner derivation involved), so it cannot
+  // silently break the owner's tree.
   const ownerView = (): boolean => {
     const target = deps.viewFilterOf?.(user) ?? user.filterUser
-    return target !== undefined && deps.isOwner?.(target) === true
+    if (target === undefined) return false
+    if (target === user.username) return true
+    return deps.isOwner?.(target) === true
   }
   const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => {
     if (ownerView()) return item

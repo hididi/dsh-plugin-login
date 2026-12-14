@@ -2746,6 +2746,11 @@ function attachResponseTee(response, context) {
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString("utf8"));
         if (context.endpoint === DIRECTORY_LIST_METHOD) {
+          try {
+            (await import("node:fs")).appendFileSync("/tmp/dsh-tee.log", `tee hit root=${String(context.directoryRoot)} lister=${typeof context.listDirectory} hidden=${context.directoryHidden === void 0 ? "undef" : String(context.directoryHidden.size)}
+`);
+          } catch {
+          }
           const relisted = context.directoryRoot !== void 0 && context.listDirectory !== void 0 ? await context.listDirectory(context.directoryRoot) : void 0;
           if (relisted !== void 0) {
             const enveloped = parsed.result !== void 0 ? { ...parsed, result: { ok: true, value: relisted } } : relisted;

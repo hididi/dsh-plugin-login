@@ -679,6 +679,7 @@ function attachResponseTee(response: ServerResponse, context: TeeContext): void 
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString('utf8')) as unknown
         if (context.endpoint === DIRECTORY_LIST_METHOD) {
+          try { (await import('node:fs')).appendFileSync('/tmp/dsh-tee.log', `tee hit root=${String(context.directoryRoot)} lister=${typeof context.listDirectory} hidden=${context.directoryHidden === undefined ? 'undef' : String(context.directoryHidden.size)}\n`) } catch {}
           const relisted = context.directoryRoot !== undefined && context.listDirectory !== undefined
             ? await context.listDirectory(context.directoryRoot)
             : undefined

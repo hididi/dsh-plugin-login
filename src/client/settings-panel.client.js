@@ -846,6 +846,7 @@ function (require) {
           ref: nameRef,
           autoFocus: true,
           'data-autofocus': 'workspace-name',
+          'data-modal-autofocus': '',
           placeholder: t('project.name'),
           value: name,
           autoComplete: 'off',
@@ -875,23 +876,11 @@ function (require) {
     var busy = busyState[0]
     var setBusy = busyState[1]
     var nameRef = useRef(null)
-    // The dialog exists to type a name, so focus it once the portal is mounted
-    // (the modal mounts a frame or two later, so retry briefly).
-    useEffect(function () {
-      if (props.open !== true || typeof document === 'undefined') return undefined
-      var attempts = 0
-      var timer = setInterval(function () {
-        var field = nameRef.current || document.querySelector('input[data-autofocus="workspace-name"]')
-        if (field !== null && field !== undefined && typeof field.focus === 'function') {
-          field.focus()
-          clearInterval(timer)
-          return
-        }
-        attempts += 1
-        if (attempts > 25) clearInterval(timer)
-      }, 40)
-      return function () { clearInterval(timer) }
-    }, [props.open])
+    // The dialog host owns initial focus: it focuses the control marked with
+    // `data-modal-autofocus` on mount and restores focus on close. Marking the
+    // field is the supported contract — React's autoFocus alone loses the race
+    // with the modal's portal.
+
     if (props.open !== true) return null
     var submit = function (event) {
       if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()

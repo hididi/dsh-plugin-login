@@ -876,10 +876,27 @@ function (require) {
     var busy = busyState[0]
     var setBusy = busyState[1]
     var nameRef = useRef(null)
-    // The dialog host owns initial focus: it focuses the control marked with
-    // `data-modal-autofocus` on mount and restores focus on close. Marking the
-    // field is the supported contract — React's autoFocus alone loses the race
-    // with the modal's portal.
+    // Focus the name field after the dialog settles. Layered targets because
+    // neither React's autoFocus nor a single attribute survives every modal
+    // implementation this bundle can load: ref → our marker → our form's input.
+    useEffect(function () {
+      if (props.open !== true || typeof document === 'undefined') return undefined
+      var tries = 0
+      var timer = setInterval(function () {
+        var field = nameRef.current
+          || document.querySelector('input[data-modal-autofocus]')
+          || document.querySelector('.dshlu-flow input')
+        if (field !== null && field !== undefined && typeof field.focus === 'function') {
+          if (document.activeElement !== field) {
+            try { field.focus({ preventScroll: true }) } catch { field.focus() }
+          }
+          if (document.activeElement === field) { clearInterval(timer); return }
+        }
+        tries += 1
+        if (tries > 40) clearInterval(timer)
+      }, 50)
+      return function () { clearInterval(timer) }
+    }, [props.open])
 
     if (props.open !== true) return null
     var submit = function (event) {

@@ -402,8 +402,9 @@ describe('main-panel layout (主界面展示)', () => {
     // All three placeholder loaders (account list + sessions + trusted hosts)
     // sit inside the page while the probe-driven requests have not settled.
     expect(byClass(mainTree, 'dshlu-loading').length).toBeGreaterThanOrEqual(2)
-    // The settings column keeps its six self-contained cards.
-    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(6)
+    // The settings column keeps its five self-contained cards (the sessions
+    // block moved to its own sidebar row).
+    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(5)
     expect(byClass(settingsTree, 'dshlu-settingrow')).toHaveLength(0)
   })
 

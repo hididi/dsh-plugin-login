@@ -383,6 +383,8 @@ export function apply(ctx: Context, config: Config): void {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        workspaceRootOf: (username: string, isAdmin: boolean) =>
+          visibility(username, isAdmin).all ? undefined : join(workspaceRoot, sandboxSegment(username)),
         provisioner,
         onUnknownMethod: reportUnknownMethod,
       }), { global: true }),

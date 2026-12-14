@@ -71,6 +71,7 @@
  *   the closing note in raw-routes.ts.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
 import { extractSessionToken } from '../lib/auth.ts'
 import type { SessionStore } from '../state/session.ts'
 import type { OwnershipIndex } from '../state/ownership.ts'
@@ -136,6 +137,8 @@ export interface ApiBridgeAuthDeps {
    * listing unfiltered.
    */
   hiddenWorkspaceDirs?: (scope: Visibility) => ReadonlySet<string>
+  /** The absolute directory this account is confined to in the directory chooser. */
+  workspaceRootOf?: (username: string, isAdmin: boolean) => string | undefined
   /** Fired (best-effort) on a non-admin user's first admitted request. */
   provisioner?: BridgeProvisioner
   /**
@@ -312,6 +315,12 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
 
     const scope = deps.visibility?.(user.username, user.isAdmin)
 
+    // Directory chooser confinement runs on the request (see clampDirectoryRequest):
+    // response filtering cannot fix the first call, which carries no path.
+    if (request.method === 'POST' && scope !== undefined && !scope.all) {
+      await clampDirectoryRequest(deps, request, user.username, user.isAdmin)
+    }
+
     // Enforcement gates bridge RPCs, which are POST-only. GET/SSE carrier
     // requests (and WS upgrades, which do not ride this waterfall) pass
     // through — with one exception: the session-log export routes name a
@@ -421,6 +430,66 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     }
     return next()
   }
+}
+
+/** Largest body the directory clamp will read (the picker body is tiny). */
+const CLAMP_BODY_LIMIT_BYTES = 64 * 1024
+
+/**
+ * Re-expose a consumed request stream so the downstream connection handler can
+ * read the (rewritten) body again: async iteration and the data-event surface
+ * both come from a fresh readable.
+ */
+function replayRequestBody(request: IncomingMessage, body: Buffer): void {
+  const source = Readable.from([body])
+  const target = request as unknown as Record<string, unknown>
+  target[Symbol.asyncIterator] = () => (source as unknown as AsyncIterable<Buffer>)[Symbol.asyncIterator]()
+  for (const name of ['on', 'once', 'off', 'pipe', 'read', 'resume', 'pause', 'setEncoding', 'destroy'] as const) {
+    const method = (source as unknown as Record<string, unknown>)[name]
+    if (typeof method === 'function') target[name] = (method as (...args: unknown[]) => unknown).bind(source)
+  }
+  target.readable = true
+  target.readableEnded = false
+}
+
+/**
+ * Confine the directory chooser to one account's own workspace: rewrite the
+ * `path` of a `directoryPicker.list` / `createDirectory` request to the caller's
+ * root whenever it names anything else. Response-side filtering alone cannot
+ * fix the first call, which carries no path at all and falls back to the host
+ * home — that is why this runs on the request body.
+ * @returns true when the request was rewritten (and its body replayed).
+ */
+async function clampDirectoryRequest(deps: ApiBridgeAuthDeps, request: IncomingMessage, username: string, isAdmin: boolean): Promise<void> {
+  const endpoint = endpointFromUrl(request.url)
+  if (endpoint !== DIRECTORY_LIST_METHOD && endpoint !== 'directoryPicker.createDirectory') return
+  const root = deps.workspaceRootOf?.(username, isAdmin)
+  if (root === undefined || root === '') return
+  const chunks: Buffer[] = []
+  let size = 0
+  let oversized = false
+  try {
+    for await (const chunk of request) {
+      const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+      size += piece.length
+      if (size > CLAMP_BODY_LIMIT_BYTES) { oversized = true; break }
+      chunks.push(piece)
+    }
+  } catch { return }
+  const original = Buffer.concat(chunks)
+  if (oversized) { replayRequestBody(request, original); return }
+  let parsed: unknown
+  try { parsed = JSON.parse(original.toString('utf8')) } catch { replayRequestBody(request, original); return }
+  if (typeof parsed !== 'object' || parsed === null) { replayRequestBody(request, original); return }
+  const payload = (parsed as { payload?: unknown }).payload
+  if (typeof payload !== 'object' || payload === null) { replayRequestBody(request, original); return }
+  const args = (payload as { args?: unknown }).args
+  const record = (typeof args === 'object' && args !== null ? args : payload) as { path?: unknown }
+  const path = record.path
+  const inside = typeof path === 'string' && (path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`))
+  if (inside) { replayRequestBody(request, original); return }
+  record.path = root
+  replayRequestBody(request, Buffer.from(JSON.stringify(parsed), 'utf8'))
 }
 
 /** The `sessionId` a session-log export names in its query, when present. */

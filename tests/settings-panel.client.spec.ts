@@ -50,7 +50,7 @@ interface SlotEntry {
 }
 
 function makeCtx(options: {
-  uiWorkspace?: { openSession: (input: { sessionId: string }) => unknown }
+  uiWorkspace?: { openSession: (target: string) => unknown }
 } = {}) {
   const sections: SlotEntry[] = []
   const panels: SlotEntry[] = []
@@ -498,7 +498,7 @@ describe('sessions by user (按用户查看会话)', () => {
 
   async function mountAdminSessions(
     sessionsResponse: unknown,
-    options: { uiWorkspace?: { openSession: (input: { sessionId: string }) => unknown } } = {},
+    options: { uiWorkspace?: { openSession: (target: string) => unknown } } = {},
   ) {
     const harness = makeCtx(options)
     const hooks = makeHookRequire()
@@ -584,7 +584,7 @@ describe('sessions by user (按用户查看会话)', () => {
     expect(text).toContain('sessions.updatedAt')
     expect(text).toContain('proj')
     clickByData(expanded, 'data-session', 's1')
-    expect(openSession).toHaveBeenCalledWith({ sessionId: 's1' })
+    expect(openSession).toHaveBeenCalledWith('s1')
   })
 
   it('falls back to copying the session id and shows the 已复制 notice', async () => {

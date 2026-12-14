@@ -632,7 +632,7 @@ function (require) {
       var workspace = ctx !== null && ctx !== undefined ? ctx.uiWorkspace : undefined
       if (workspace !== null && workspace !== undefined && typeof workspace.openSession === 'function') {
         try {
-          var result = workspace.openSession({ sessionId: sessionId })
+          var result = workspace.openSession(sessionId)
           if (result !== null && result !== undefined && typeof result.catch === 'function') {
             result.catch(function (err) {
               setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })

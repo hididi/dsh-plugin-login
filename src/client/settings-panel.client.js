@@ -213,7 +213,7 @@ function (require) {
     'sessions.empty': '暂无可见用户',
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
-    'filter.nav': '用户筛选',
+    'filter.nav': '会话筛选',
     'filter.intro': '侧边栏只显示选中的用户；切换后会刷新页面。',
     'sessions.filterBy': '侧边栏只显示：',
     'sessions.filterAll': '全部用户（默认）',
@@ -317,7 +317,7 @@ function (require) {
     'sessions.empty': 'No visible users',
     'sessions.noSessions': 'No sessions for this user',
     'sessions.error': 'Failed to load sessions',
-    'filter.nav': 'User filter',
+    'filter.nav': 'Session filter',
     'filter.intro': 'The sidebar shows only the selected account; switching reloads the page.',
     'sessions.filterBy': 'Sidebar shows:',
     'sessions.filterAll': 'Everyone (default)',
@@ -538,6 +538,16 @@ function (require) {
   var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
+  /** Funnel glyph for the 会话筛选 row (filtering, not account management). */
+  function FilterGlyph(props) {
+    var size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 16
+    return h('svg', {
+      width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+      stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    }, h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' }))
+  }
+
   function UsersPanelIcon(props) {
     var size = props && props.size ? props.size : 16
     return h('svg', {
@@ -1519,7 +1529,7 @@ function (require) {
                 order: 21,
                 label: function () { return t('filter.nav') },
                 locale: NS,
-              }, UsersPanelIcon)
+              }, FilterGlyph)
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',
                 id: PANEL_ID,

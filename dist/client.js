@@ -562,6 +562,20 @@ function (require) {
       if (typeof event.preventDefault === 'function') event.preventDefault()
       if (typeof event.stopPropagation === 'function') event.stopPropagation()
     }
+    var boxRef = useRef(null)
+    useEffect(function () {
+      var box = boxRef.current
+      if (pop.open !== true || box === null || box === undefined || typeof box.addEventListener !== 'function') return undefined
+      var onWheel = function (event) {
+        var list = box.querySelector('[data-poplist]')
+        if (list === null || list === undefined) return
+        list.scrollTop = list.scrollTop + event.deltaY
+        // non-passive listener, so the page behind stays put
+        event.preventDefault()
+      }
+      box.addEventListener('wheel', onWheel, { passive: false })
+      return function () { box.removeEventListener('wheel', onWheel) }
+    }, [pop.open])
     useEffect(function () {
       if (pop.open !== true || typeof document === 'undefined') return
       var list = document.querySelector('[data-poplist]')
@@ -623,6 +637,7 @@ function (require) {
     }
     var menu = !pop.open ? null : h('div', {
       className: 'dshlu-popover',
+      ref: boxRef,
       style: {
         position: 'fixed',
         left: String(pop.x) + 'px',
@@ -636,15 +651,6 @@ function (require) {
       onClick: stop,
       onMouseEnter: function (event) { stop(event); cancelClose() },
       onMouseLeave: closeSoon,
-      onWheel: function (event) {
-        // Own the wheel: scroll this list, never the sidebar behind it.
-        var list = event.currentTarget.querySelector('[data-poplist]')
-        if (list !== null && list !== undefined) {
-          list.scrollTop = list.scrollTop + event.deltaY
-          if (typeof event.preventDefault === 'function') event.preventDefault()
-          if (typeof event.stopPropagation === 'function') event.stopPropagation()
-        }
-      },
     },
       h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
       h('div', { className: 'dshlu-poplist', 'data-poplist': '', style: { overflowY: 'auto', maxHeight: String(Math.max(120, (pop.h || 320) - 48)) + 'px', overscrollBehavior: 'contain' } },

@@ -273,6 +273,10 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     if (request.url?.split('?', 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next()
 
     const endpoint = endpointFromUrl(request.url)
+    // dsh-login's own JSON routes (`/api/auth/*`) authenticate inside their
+    // handler and are not part of the DSH wire surface, so the bridge wall must
+    // not classify them (it would deny them as unknown methods).
+    if (endpoint !== undefined && endpoint.startsWith('auth.')) return next()
     if (endpoint === undefined) return next()
     if (RECORD_METHODS.has(endpoint)) {
       // A created resource is still the admin's own: record it under the

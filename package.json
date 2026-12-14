@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-login",
   "description": "Multi-user authentication gateway plugin for the DSH Web GUI, with per-role whole-UI gating",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hididi/dsh-plugin-login.git"

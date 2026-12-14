@@ -746,15 +746,6 @@ function buildClearCookieHeader() {
 // src/lib/api-filter.ts
 var WIRE_SURFACE_DSH_VERSION = "0.3.0-rc.1";
 var USER_ALLOWED = /* @__PURE__ */ new Set([
-  // dsh-login's own JSON routes: the bridge wall may see them when the webserver
-  // hands /api/* to the connection row, and they are session-authenticated
-  // inside the handler (the login page itself is served before any session).
-  "auth.login",
-  "auth.setup",
-  "auth.logout",
-  "auth.me",
-  "auth.capabilities",
-  "auth.workspaces",
   // ── session: the conversation surface ─────────────────────────────────────
   // `page` replaced the old `session.history`; `selectModel` is the per-Session
   // model picker; `control` is the per-session steering stream; `projections`
@@ -2438,6 +2429,7 @@ function createApiBridgeAuth(deps) {
     }
     if (request.url?.split("?", 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next();
     const endpoint = endpointFromUrl(request.url);
+    if (endpoint !== void 0 && endpoint.startsWith("auth.")) return next();
     if (endpoint === void 0) return next();
     if (RECORD_METHODS.has(endpoint)) {
       attachResponseTee(response, {

@@ -137,10 +137,6 @@ export const WIRE_SURFACE_DSH_VERSION = '0.3.0-rc.1'
  * consistent with the bridge wall.
  */
 export const USER_ALLOWED: ReadonlySet<string> = new Set([
-  // dsh-login's own JSON routes: the bridge wall may see them when the webserver
-  // hands /api/* to the connection row, and they are session-authenticated
-  // inside the handler (the login page itself is served before any session).
-  'auth.login', 'auth.setup', 'auth.logout', 'auth.me', 'auth.capabilities', 'auth.workspaces',
   // ── session: the conversation surface ─────────────────────────────────────
   // `page` replaced the old `session.history`; `selectModel` is the per-Session
   // model picker; `control` is the per-session steering stream; `projections`

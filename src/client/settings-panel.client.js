@@ -38,6 +38,13 @@ function (require) {
 .dshlu-sidebar-filter { display: flex; align-items: center; gap: 8px; padding: 5px 10px; color: var(--dsw-alias-label-secondary); }
 .dshlu-sidebar-filter select { min-width: 0; flex: 1; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 4px; background: transparent; color: inherit; font: inherit; }
 .dshlu-sidebar-filter-error { padding: 0 10px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
+.dshlu-filterbtn { display: inline-flex; align-items: center; cursor: pointer; }
+.dshlu-popover { min-width: 180px; padding: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); box-shadow: var(--dsw-shadow-lv2); display: flex; flex-direction: column; gap: 4px; }
+.dshlu-pophead { font-size: 12px; color: var(--dsw-alias-label-caption); padding: 2px 6px; }
+.dshlu-popitem { text-align: left; padding: 6px 8px; border-radius: 8px; border: none; background: none; color: var(--dsw-alias-label-primary); font-size: 14px; cursor: pointer; }
+.dshlu-popitem:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshlu-popitem--active { font-weight: 600; }
+.dshlu-popclose { margin-top: 4px; padding: 4px 8px; border: none; background: none; color: var(--dsw-alias-label-tertiary); font-size: 12px; cursor: pointer; }
 .dshlu-flow { display: flex; flex-direction: column; gap: 10px; }
 .dshlu-flowactions { display: flex; justify-content: flex-end; gap: 8px; }
 .dshlu-section { display: flex; flex-direction: column; gap: 12px; max-width: 720px; color: var(--dsw-alias-label-primary); }
@@ -541,15 +548,73 @@ function (require) {
   var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
-  /** Funnel + list: the session-filter row (not account management). */
+  /**
+   * Session-filter row: the funnel itself opens a small floating list of
+   * accounts, so filtering never leaves the sidebar. The click is stopped here
+   * (the row is a navigation button) and the panel is placed next to the icon.
+   */
   function FilterPanelIcon(props) {
     var size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 16
-    return h('svg', {
-      width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
-      stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
-      'aria-hidden': 'true',
+    var t = props !== null && props !== undefined && typeof props.t === 'function' ? props.t : function (key) { return key }
+    var state = useState({ open: false, users: [], filter: '', x: 0, y: 0 })
+    var pop = state[0]
+    var setPop = state[1]
+    var stop = function (event) {
+      if (event !== null && event !== undefined) {
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        if (typeof event.stopPropagation === 'function') event.stopPropagation()
+      }
+    }
+    var open = function (event) {
+      stop(event)
+      var rect = event !== null && event !== undefined && event.currentTarget !== undefined
+        ? event.currentTarget.getBoundingClientRect()
+        : { left: 16, bottom: 120 }
+      setPop({ open: true, users: pop.users, filter: pop.filter, x: rect.left + 8, y: rect.bottom + 8 })
+      void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function (body) {
+          var users = body && Array.isArray(body.users) ? body.users : []
+          var filter = body && typeof body.filter === 'string' ? body.filter : ''
+          setPop({ open: true, users: users, filter: filter, x: rect.left + 8, y: rect.bottom + 8 })
+        }, function () { /* keep the panel open with what we have */ })
+    }
+    var pick = function (value) {
+      return function (event) {
+        stop(event)
+        void fetch('/api/auth/admin/user-sessions?filter=' + encodeURIComponent(value), { signal: AbortSignal.timeout(15000) })
+          .then(function (res) { return res.json() })
+          .then(function () { if (typeof window !== 'undefined') window.location.reload() })
+      }
+    }
+    var close = function (event) {
+      stop(event)
+      setPop({ open: false, users: pop.users, filter: pop.filter, x: pop.x, y: pop.y })
+    }
+    var menu = !pop.open ? null : h('div', {
+      className: 'dshlu-popover',
+      style: { position: 'fixed', left: String(pop.x) + 'px', top: String(pop.y) + 'px', zIndex: 60 },
+      onClick: stop,
     },
-      h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' }))
+      h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
+      h('button', { type: 'button', className: 'dshlu-popitem', 'data-filter-value': '', onClick: pick('') }, t('sessions.filterAll')),
+      pop.users.map(function (user) {
+        return h('button', {
+          key: user.username,
+          type: 'button',
+          className: 'dshlu-popitem' + (pop.filter === user.username ? ' dshlu-popitem--active' : ''),
+          'data-filter-value': user.username,
+          onClick: pick(user.username),
+        }, user.username)
+      }),
+      h('button', { type: 'button', className: 'dshlu-popclose', onClick: close }, t('flow.cancel')))
+    return h('span', { className: 'dshlu-filterbtn', onClick: open, role: 'button', tabIndex: 0, 'aria-label': t('filter.nav') },
+      h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      }, h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' })),
+      menu)
   }
 
   function UsersPanelIcon(props) {

@@ -2192,6 +2192,16 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
   let pinned = [];
   const stringList = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
   const ownsWorkspace = (item, owned) => {
+    const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser;
+    if (filterTarget !== void 0) {
+      const root = deps.rootForUser?.(filterTarget);
+      if (root !== void 0 && root !== "") {
+        const path = typeof item.path === "string" ? item.path : "";
+        const prefix = root.endsWith("/") ? root : `${root}/`;
+        if (path === root || path.startsWith(prefix)) return true;
+        if (path !== "") return false;
+      }
+    }
     const workspaceId = item.workspaceId;
     if (typeof workspaceId !== "string" || workspaceId === "") return false;
     const workspaceOwner = deps.ownership.lookup(workspaceId);
@@ -4326,6 +4336,7 @@ function apply(ctx, config) {
       // never widen or narrow the enforced set by accident.
       visibility: (user) => roles.visibilityOf(user.username, user.isAdmin),
       viewFilterOf: (user) => viewFilterOf(user.username),
+      rootForUser: (username) => join4(workspaceRoot, sandboxSegment(username)),
       visibleOwnedProvider
     };
     ctx.inject(["connection", "typertGateway"], (fork) => {

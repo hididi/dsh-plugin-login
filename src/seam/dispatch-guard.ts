@@ -141,6 +141,8 @@ export interface DispatchGuardDeps {
    * chooser unclamped, which is the owner's view.
    */
   sandboxRootFor?: (user: PeerUser) => string | undefined
+  /** Absolute workspace directory of an account (`<root>/<username>`). */
+  rootForUser?: (username: string) => string
   /** Admin view filter keyed by the caller's username. */
   viewFilterOf?: (user: PeerUser) => string | undefined
 }
@@ -584,6 +586,19 @@ export async function* filterWorkspaceFollowFrames(
     Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '') : []
 
   const ownsWorkspace = (item: Record<string, unknown>, owned: ReadonlySet<string>): boolean => {
+    // With an explicit view filter, a workspace belongs to the view when its
+    // path is that account's directory — ownership records alone let an
+    // unattributed/blank Session drag a foreign workspace into the tree.
+    const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser
+    if (filterTarget !== undefined) {
+      const root = deps.rootForUser?.(filterTarget)
+      if (root !== undefined && root !== '') {
+        const path = typeof item.path === 'string' ? item.path : ''
+        const prefix = root.endsWith('/') ? root : `${root}/`
+        if (path === root || path.startsWith(prefix)) return true
+        if (path !== '') return false
+      }
+    }
     const workspaceId = item.workspaceId
     if (typeof workspaceId !== 'string' || workspaceId === '') return false
     const workspaceOwner = deps.ownership.lookup(workspaceId)

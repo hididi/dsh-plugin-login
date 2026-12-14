@@ -496,6 +496,7 @@ export function apply(ctx: Context, config: Config): void {
       // never widen or narrow the enforced set by accident.
       visibility: (user: { username: string; isAdmin: boolean }) => roles.visibilityOf(user.username, user.isAdmin),
       viewFilterOf: (user: { username: string }) => viewFilterOf(user.username),
+      rootForUser: (username: string) => join(workspaceRoot, sandboxSegment(username)),
       visibleOwnedProvider,
     }
     ctx.inject(['connection', 'typertGateway'], (fork) => {

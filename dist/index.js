@@ -2535,8 +2535,10 @@ function createApiBridgeAuth(deps) {
     deps.store.cleanup();
     const user = { username: session2.user, isAdmin: session2.isAdmin };
     const viewFilter = user.isAdmin ? deps.viewFilterOf?.(user.username) ?? (session2.filterUser === void 0 ? void 0 : session2.filterUser) : void 0;
+    const selfFilter = viewFilter !== void 0 && viewFilter === user.username;
     if (deps.ensureRoles !== void 0) await deps.ensureRoles();
-    const scope = viewFilter === void 0 ? deps.visibility?.(user.username, user.isAdmin) : { all: false, owners: /* @__PURE__ */ new Set([viewFilter]), sees: (owner) => owner === viewFilter };
+    const effectiveFilter = selfFilter ? void 0 : viewFilter;
+    const scope = effectiveFilter === void 0 ? deps.visibility?.(user.username, user.isAdmin) : { all: false, owners: /* @__PURE__ */ new Set([effectiveFilter]), sees: (owner) => owner === effectiveFilter };
     if (request.method !== "POST") {
       const exported = exportedSessionId(request.url);
       if (exported !== void 0 && scope !== void 0) {

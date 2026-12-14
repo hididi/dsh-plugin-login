@@ -328,11 +328,14 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     deps.store.cleanup()
     const user = { username: session.user, isAdmin: session.isAdmin }
     const viewFilter = user.isAdmin ? (deps.viewFilterOf?.(user.username) ?? (session.filterUser === undefined ? undefined : session.filterUser)) : undefined
+    // A filter naming the caller is their full view: no narrowing at all.
+    const selfFilter = viewFilter !== undefined && viewFilter === user.username
 
     if (deps.ensureRoles !== undefined) await deps.ensureRoles()
-    const scope = viewFilter === undefined
+    const effectiveFilter = selfFilter ? undefined : viewFilter
+    const scope = effectiveFilter === undefined
       ? deps.visibility?.(user.username, user.isAdmin)
-      : { all: false, owners: new Set([viewFilter]), sees: (owner: string | undefined) => owner === viewFilter }
+      : { all: false, owners: new Set([effectiveFilter]), sees: (owner: string | undefined) => owner === effectiveFilter }
 
     // The directory chooser is confined on the RESPONSE (the tee below): the
     // request body is already consumed when this wall runs, and rewriting it

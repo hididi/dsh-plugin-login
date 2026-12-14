@@ -37,6 +37,7 @@ function (require) {
   var CSS = `
 .dshlu-flow { display: flex; flex-direction: column; gap: 10px; }
 .dshlu-flowactions { display: flex; justify-content: flex-end; gap: 8px; }
+.dshlu-rowchip { margin-left: 6px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
 .dshlu-filterbtn { display: inline-flex; align-items: center; }
 .dshlu-popover { min-width: 180px; padding: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); box-shadow: var(--dsw-shadow-lv2); display: flex; flex-direction: column; gap: 4px; }
 .dshlu-pophead { font-size: 12px; color: var(--dsw-alias-label-caption); padding: 2px 6px; }
@@ -545,6 +546,24 @@ function (require) {
   var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
+  /** Trailing chip on the 会话筛选 row: who the sidebar is limited to. */
+  function FilterChip(props) {
+    var t = props !== null && props !== undefined && typeof props.t === 'function' ? props.t : function (key) { return key }
+    var state = useState('')
+    var label = state[0]
+    var setLabel = state[1]
+    useEffect(function () {
+      void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function (body) {
+          var filter = body && typeof body.filter === 'string' ? body.filter : ''
+          setLabel(filter === '' ? '' : filter)
+        }, function () { /* leave it empty */ })
+    }, [])
+    if (label === '') return null
+    return h('span', { className: 'dshlu-rowchip', title: t('sessions.filterBy') + ' ' + label }, label)
+  }
+
   /**
    * 会话筛选 row: the funnel opens a small account list on hover/click. The
    * click is stopped so the navigation row never switches the main page; the
@@ -1650,6 +1669,7 @@ function (require) {
           // (de)register live as the switch flips, no reload needed.
           var visible = me.usersSidebarVisible !== false
           var regFilter = undefined
+          var regChip = undefined
           var regFilterMain = undefined
           var regIcon = undefined
           var regMain = undefined
@@ -1667,6 +1687,13 @@ function (require) {
                 label: function () { return t('filter.nav') },
                 locale: NS,
               }, function (slotProps) { return h(FilterGlyph, Object.assign({}, slotProps, { t: t })) })
+              try {
+                regChip = sub.slots.register({
+                  name: 'sidebar.panellist.trailing',
+                  id: FILTER_PANEL_ID,
+                  locale: NS,
+                }, function (slotProps) { return h(FilterChip, Object.assign({}, slotProps, { t: t })) })
+              } catch { regChip = undefined }
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',
                 id: PANEL_ID,
@@ -1677,6 +1704,7 @@ function (require) {
             }
             if (!visible && regIcon !== undefined) { regIcon(); regIcon = undefined }
             if (!visible && regFilter !== undefined) { regFilter(); regFilter = undefined }
+            if (!visible && regChip !== undefined) { regChip(); regChip = undefined }
             if (!visible && regFilterMain !== undefined) { regFilterMain(); regFilterMain = undefined }
             if (visible && regMain === undefined) {
               regMain = sub.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, function () {

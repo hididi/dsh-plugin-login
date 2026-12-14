@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 // Type-only: pulls in the `connection/request` Events augmentation (DSH
@@ -18,7 +18,7 @@ import { applyWithRetry, RemoteWebUiCompat, type RemoteWebUiCompatDeps } from '.
 import { createGatewayHandler } from './seam/gateway.ts'
 import { createRootRouteListener } from './seam/root-route.ts'
 import { createWebIdentity, sessionFromHeaders, type ConnectionLike, type HeaderSource, type WebIdentity } from './seam/web-auth.ts'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readdir } from 'node:fs/promises'
 import { createApiBridgeAuth } from './seam/api-bridge-auth.ts'
 import { installAdmitShadow, installDispatchShadows, type DispatchGuardDeps } from './seam/dispatch-guard.ts'
 import { WIRE_SURFACE_DSH_VERSION } from './lib/api-filter.ts'
@@ -409,13 +409,23 @@ export function apply(ctx: Context, config: Config): void {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        // Read the account's own directory straight from the filesystem: the
+        // gateway round-trip was fragile (a failed invoke returned undefined and
+        // the chooser fell back to the host home again).
         listDirectory: async (path: string) => {
           try {
-            const gateway = tryGetService<{ invoke?: (request: unknown) => Promise<unknown> }>(ctx, 'typertGateway')
-            const answer = await gateway?.invoke?.({ namespace: 'directoryPicker', method: 'list', args: { path } })
-            const record = answer as { result?: { ok?: boolean, value?: unknown } } | undefined
-            if (record?.result !== undefined) return record.result.ok === true ? record.result.value : undefined
-            return answer
+            const entries = await readdir(path, { withFileTypes: true })
+            const children = entries
+              .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+              .map(entry => ({ name: entry.name, path: join(path, entry.name), hidden: false }))
+              .sort((a, b) => a.name.localeCompare(b.name))
+            return {
+              path,
+              home: path,
+              crumbs: [{ name: basename(path), path, hidden: false }],
+              entries: children,
+              truncated: false,
+            }
           } catch {
             return undefined
           }

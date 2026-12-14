@@ -35,8 +35,17 @@ export class OwnershipIndex {
     this.scheduleSave()
   }
 
+  /**
+   * Resolve an owner, tolerating the id-shape drift between records written by
+   * different dsh-login builds: a session shown on the wire as
+   * `session-<uuid>` may have been recorded as the bare uuid (and vice versa).
+   */
   lookup(sessionId: string): string | undefined {
-    return this.map.get(sessionId)
+    const direct = this.map.get(sessionId)
+    if (direct !== undefined) return direct
+    const bare = sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : sessionId
+    const prefixed = `session-${bare}`
+    return this.map.get(bare) ?? this.map.get(prefixed)
   }
 
   has(sessionId: string): boolean {

@@ -1,5 +1,5 @@
 // src/index.ts
-import { join as join4 } from "node:path";
+import { basename, join as join4 } from "node:path";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
 
 // src/config.ts
@@ -389,8 +389,17 @@ var OwnershipIndex = class {
     this.map.set(sessionId, username);
     this.scheduleSave();
   }
+  /**
+   * Resolve an owner, tolerating the id-shape drift between records written by
+   * different dsh-login builds: a session shown on the wire as
+   * `session-<uuid>` may have been recorded as the bare uuid (and vice versa).
+   */
   lookup(sessionId) {
-    return this.map.get(sessionId);
+    const direct = this.map.get(sessionId);
+    if (direct !== void 0) return direct;
+    const bare = sessionId.startsWith("session-") ? sessionId.slice("session-".length) : sessionId;
+    const prefixed = `session-${bare}`;
+    return this.map.get(bare) ?? this.map.get(prefixed);
   }
   has(sessionId) {
     return this.map.has(sessionId);
@@ -2346,7 +2355,7 @@ function createWebIdentity(ctx, store, options = {}) {
 }
 
 // src/index.ts
-import { mkdir as mkdir6 } from "node:fs/promises";
+import { mkdir as mkdir6, readdir } from "node:fs/promises";
 
 // src/lib/raw-routes.ts
 var RAW_ROUTES = [
@@ -4170,13 +4179,20 @@ function apply(ctx, config) {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        // Read the account's own directory straight from the filesystem: the
+        // gateway round-trip was fragile (a failed invoke returned undefined and
+        // the chooser fell back to the host home again).
         listDirectory: async (path) => {
           try {
-            const gateway = tryGetService(ctx, "typertGateway");
-            const answer = await gateway?.invoke?.({ namespace: "directoryPicker", method: "list", args: { path } });
-            const record = answer;
-            if (record?.result !== void 0) return record.result.ok === true ? record.result.value : void 0;
-            return answer;
+            const entries = await readdir(path, { withFileTypes: true });
+            const children = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => ({ name: entry.name, path: join4(path, entry.name), hidden: false })).sort((a, b) => a.name.localeCompare(b.name));
+            return {
+              path,
+              home: path,
+              crumbs: [{ name: basename(path), path, hidden: false }],
+              entries: children,
+              truncated: false
+            };
           } catch {
             return void 0;
           }

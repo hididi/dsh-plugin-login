@@ -620,10 +620,19 @@ export async function* filterWorkspaceFollowFrames(
     return false
   }
 
-  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => ({
-    ...item,
-    sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
-  })
+  // "Filtered to the owner" means no narrowing at all: his tree is complete,
+  // including the sessions inside each workspace.
+  const ownerView = (): boolean => {
+    const target = deps.viewFilterOf?.(user) ?? user.filterUser
+    return target !== undefined && deps.isOwner?.(target) === true
+  }
+  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => {
+    if (ownerView()) return item
+    return {
+      ...item,
+      sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
+    }
+  }
 
   const filteredBaseline = (owned: ReadonlySet<string>): WorkspaceFollowFrameLike => {
     const ids = order.length > 0 ? order : [...model.keys()]
@@ -636,8 +645,8 @@ export async function* filterWorkspaceFollowFrames(
       type: 'replace',
       value: {
         items,
-        archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
-        pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
+        archivedSessionIds: ownerView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
+        pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
       },
     }
   }
@@ -678,8 +687,8 @@ export async function* filterWorkspaceFollowFrames(
           value: {
             ...baseline,
             items,
-            archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
-            pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
+            archivedSessionIds: ownerView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
+            pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
           },
         }
         break
@@ -734,7 +743,7 @@ export async function* filterWorkspaceFollowFrames(
       }
       case 'pinned': {
         pinned = stringList(frame.pinnedSessionIds)
-        yield { type: 'pinned', pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)) }
+        yield { type: 'pinned', pinnedSessionIds: ownerView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)) }
         break
       }
       default:

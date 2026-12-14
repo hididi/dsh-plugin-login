@@ -2215,10 +2215,17 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
     }
     return false;
   };
-  const narrowItem = (item, owned) => ({
-    ...item,
-    sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
-  });
+  const ownerView = () => {
+    const target = deps.viewFilterOf?.(user) ?? user.filterUser;
+    return target !== void 0 && deps.isOwner?.(target) === true;
+  };
+  const narrowItem = (item, owned) => {
+    if (ownerView()) return item;
+    return {
+      ...item,
+      sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
+    };
+  };
   const filteredBaseline = (owned) => {
     const ids = order.length > 0 ? order : [...model.keys()];
     const items = [];
@@ -2230,8 +2237,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
       type: "replace",
       value: {
         items,
-        archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
-        pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
+        archivedSessionIds: ownerView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
+        pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
       }
     };
   };
@@ -2270,8 +2277,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
           value: {
             ...baseline,
             items,
-            archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
-            pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
+            archivedSessionIds: ownerView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
+            pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
           }
         };
         break;
@@ -2324,7 +2331,7 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
       }
       case "pinned": {
         pinned = stringList(frame.pinnedSessionIds);
-        yield { type: "pinned", pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId)) };
+        yield { type: "pinned", pinnedSessionIds: ownerView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId)) };
         break;
       }
       default:

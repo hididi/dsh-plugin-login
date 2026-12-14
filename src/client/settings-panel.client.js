@@ -1602,6 +1602,11 @@ function (require) {
                 label: function () { return t('users.nav') },
                 locale: NS,
               }, UsersPanelIcon)
+              // The row is a navigation entry: without a main seat its click
+              // throws `main panel … is not registered`.
+              regFilterMain = sub.slots.register({ name: 'main', key: FILTER_PANEL_ID, locale: NS }, function () {
+                return h(FilterPanel, panelProps('main'))
+              })
             }
             if (!visible && regIcon !== undefined) { regIcon(); regIcon = undefined }
             if (!visible && regFilter !== undefined) { regFilter(); regFilter = undefined }

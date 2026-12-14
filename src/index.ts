@@ -383,6 +383,17 @@ export function apply(ctx: Context, config: Config): void {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        listDirectory: async (path: string) => {
+          try {
+            const gateway = tryGetService<{ invoke?: (request: unknown) => Promise<unknown> }>(ctx, 'typertGateway')
+            const answer = await gateway?.invoke?.({ namespace: 'directoryPicker', method: 'list', args: { path } })
+            const record = answer as { result?: { ok?: boolean, value?: unknown } } | undefined
+            if (record?.result !== undefined) return record.result.ok === true ? record.result.value : undefined
+            return answer
+          } catch {
+            return undefined
+          }
+        },
         workspaceRootOf: (username: string, isAdmin: boolean) =>
           visibility(username, isAdmin).all ? undefined : join(workspaceRoot, sandboxSegment(username)),
         provisioner,

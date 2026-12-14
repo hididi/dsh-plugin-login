@@ -72,7 +72,6 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { appendFileSync } from 'node:fs'
 import { extractSessionToken } from '../lib/auth.ts'
 import type { SessionStore } from '../state/session.ts'
 import type { OwnershipIndex } from '../state/ownership.ts'
@@ -140,6 +139,12 @@ export interface ApiBridgeAuthDeps {
   hiddenWorkspaceDirs?: (scope: Visibility) => ReadonlySet<string>
   /** The absolute directory this account is confined to in the directory chooser. */
   workspaceRootOf?: (username: string, isAdmin: boolean) => string | undefined
+  /**
+   * Host-side relisting used to answer the chooser from the account's own root
+   * when the request named anything else (the request body is already consumed
+   * by the time this wall sees it, so the confinement has to happen here).
+   */
+  listDirectory?: (path: string) => Promise<unknown>
   /** Fired (best-effort) on a non-admin user's first admitted request. */
   provisioner?: BridgeProvisioner
   /**
@@ -297,6 +302,8 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
         ownership: deps.ownership,
         owned: undefined,
         directoryHidden: deps.hiddenWorkspaceDirs(scope),
+        directoryRoot: deps.workspaceRootOf?.(user.username, false),
+        listDirectory: deps.listDirectory,
       })
       return next()
     }
@@ -478,7 +485,6 @@ async function clampDirectoryRequest(deps: ApiBridgeAuthDeps, request: IncomingM
     }
   } catch { return }
   const original = Buffer.concat(chunks)
-  try { appendFileSync('/tmp/dsh-clamp.log', `endpoint=${String(endpoint)} len=${String(original.length)} root=${root} body=${original.toString('utf8').slice(0, 160)}\n`) } catch {}
   if (oversized) { replayRequestBody(request, original); return }
   let parsed: unknown
   try { parsed = JSON.parse(original.toString('utf8')) } catch { replayRequestBody(request, original); return }
@@ -573,6 +579,10 @@ interface TeeContext {
   owned: ReadonlySet<string> | undefined
   /** Workspace paths to hide from a directory listing. */
   directoryHidden?: ReadonlySet<string>
+  /** When set, the listing is replaced by this account's own root. */
+  directoryRoot?: string
+  /** Host-side `directoryPicker.list` used to relist the root. */
+  listDirectory?: (path: string) => Promise<unknown>
 }
 
 /**
@@ -658,6 +668,10 @@ function attachResponseTee(response: ServerResponse, context: TeeContext): void 
   function flush(): void {
     if (flushed) return
     flushed = true
+    void flushAsync()
+  }
+
+  async function flushAsync(): Promise<void> {
     const original = Buffer.concat(chunks.map((chunk) => chunk.data))
     let body = original
     let replayHeaders = true
@@ -665,7 +679,15 @@ function attachResponseTee(response: ServerResponse, context: TeeContext): void 
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString('utf8')) as unknown
         if (context.endpoint === DIRECTORY_LIST_METHOD) {
-          if (context.directoryHidden !== undefined) {
+          const relisted = context.directoryRoot !== undefined && context.listDirectory !== undefined
+            ? await context.listDirectory(context.directoryRoot)
+            : undefined
+          if (relisted !== undefined) {
+            const enveloped = (parsed as { result?: unknown }).result !== undefined
+              ? { ...(parsed as object), result: { ok: true, value: relisted } }
+              : relisted
+            body = Buffer.from(JSON.stringify(enveloped), 'utf8')
+          } else if (context.directoryHidden !== undefined) {
             const filtered = filterDirectoryListingValue(parsed, context.directoryHidden)
             if (filtered !== undefined) body = Buffer.from(JSON.stringify(filtered), 'utf8')
           }

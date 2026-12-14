@@ -2347,7 +2347,6 @@ function createWebIdentity(ctx, store, options = {}) {
 
 // src/seam/api-bridge-auth.ts
 import { Readable } from "node:stream";
-import { appendFileSync } from "node:fs";
 
 // src/lib/raw-routes.ts
 var RAW_ROUTES = [
@@ -2452,7 +2451,9 @@ function createApiBridgeAuth(deps) {
         username: user.username,
         ownership: deps.ownership,
         owned: void 0,
-        directoryHidden: deps.hiddenWorkspaceDirs(scope)
+        directoryHidden: deps.hiddenWorkspaceDirs(scope),
+        directoryRoot: deps.workspaceRootOf?.(user.username, false),
+        listDirectory: deps.listDirectory
       });
       return next();
     }
@@ -2586,11 +2587,6 @@ async function clampDirectoryRequest2(deps, request, username, isAdmin) {
     return;
   }
   const original = Buffer.concat(chunks);
-  try {
-    appendFileSync("/tmp/dsh-clamp.log", `endpoint=${String(endpoint)} len=${String(original.length)} root=${root} body=${original.toString("utf8").slice(0, 160)}
-`);
-  } catch {
-  }
   if (oversized) {
     replayRequestBody(request, original);
     return;
@@ -2740,6 +2736,9 @@ function attachResponseTee(response, context) {
   function flush() {
     if (flushed) return;
     flushed = true;
+    void flushAsync();
+  }
+  async function flushAsync() {
     const original = Buffer.concat(chunks.map((chunk) => chunk.data));
     let body = original;
     let replayHeaders = true;
@@ -2747,7 +2746,11 @@ function attachResponseTee(response, context) {
       if (status === 200 && isJsonBody(headers)) {
         const parsed = JSON.parse(original.toString("utf8"));
         if (context.endpoint === DIRECTORY_LIST_METHOD) {
-          if (context.directoryHidden !== void 0) {
+          const relisted = context.directoryRoot !== void 0 && context.listDirectory !== void 0 ? await context.listDirectory(context.directoryRoot) : void 0;
+          if (relisted !== void 0) {
+            const enveloped = parsed.result !== void 0 ? { ...parsed, result: { ok: true, value: relisted } } : relisted;
+            body = Buffer.from(JSON.stringify(enveloped), "utf8");
+          } else if (context.directoryHidden !== void 0) {
             const filtered = filterDirectoryListingValue(parsed, context.directoryHidden);
             if (filtered !== void 0) body = Buffer.from(JSON.stringify(filtered), "utf8");
           }
@@ -4171,6 +4174,17 @@ function apply(ctx, config) {
         visibility,
         visibleOwnedProvider,
         hiddenWorkspaceDirs,
+        listDirectory: async (path) => {
+          try {
+            const gateway = tryGetService(ctx, "typertGateway");
+            const answer = await gateway?.invoke?.({ namespace: "directoryPicker", method: "list", args: { path } });
+            const record = answer;
+            if (record?.result !== void 0) return record.result.ok === true ? record.result.value : void 0;
+            return answer;
+          } catch {
+            return void 0;
+          }
+        },
         workspaceRootOf: (username, isAdmin) => visibility(username, isAdmin).all ? void 0 : join4(workspaceRoot, sandboxSegment(username)),
         provisioner,
         onUnknownMethod: reportUnknownMethod

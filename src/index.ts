@@ -9,6 +9,7 @@ import type { Config } from './config.ts'
 import { Config as ConfigSchema } from './config.ts'
 import { SessionStore } from './state/session.ts'
 import { UserStore } from './state/users.ts'
+import { RoleIndex } from './state/roles.ts'
 import { OwnershipIndex } from './state/ownership.ts'
 import { TrustedHosts } from './state/hosts.ts'
 import { DefaultWorkspaceSetting } from './state/workspace-setting.ts'
@@ -22,13 +23,14 @@ import { installAdmitShadow, installDispatchShadows, type DispatchGuardDeps } fr
 import { WIRE_SURFACE_DSH_VERSION } from './lib/api-filter.ts'
 import { DefaultWorkspaceProvisioner, type WorkspaceRegistryLike } from './state/provision.ts'
 import { createHostSessionApi, createHostSessionSource, tryGetService } from './seam/host-session-access.ts'
-import { probeOwnedSessionIds } from './policy/bridge-list-filter.ts'
+import { probeOwnedSessionIds, probeVisibleSessionIds } from './policy/bridge-list-filter.ts'
 import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './http/login-api.ts'
 import { createAdminRoutes } from './http/admin-api.ts'
 import { renderLoginPage, renderSetupPage } from './http/login-page.ts'
 import { provideWebRuntime, resolveDistIndex } from './seam/web-runtime.ts'
 import { resolveDshHome } from './lib/http-json.ts'
 import { deriveCapabilities } from './policy/capabilities.ts'
+import type { Role } from './policy/visibility.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-login'
@@ -137,6 +139,14 @@ export function apply(ctx: Context, config: Config): void {
   // (0o600). Session TTL still applies on load, so stale records are dropped.
   const store = new SessionStore(config.sessionTtl, join(dataDir, 'sessions.json'))
   const users = new UserStore(ctx.credentials, credentialRef(`${config.password}_USERS`))
+  // Derived three-tier role cache (owner/admin/user) for the synchronous
+  // dispatch and bridge seams. Boot refresh is fire-and-forget (apply is
+  // synchronous); every account mutation and login refreshes it again before
+  // the new session is minted, so the owner tier is always current. Until the
+  // first refresh lands the cache answers "user" for everyone — fail closed.
+  const roles = new RoleIndex(users)
+  void roles.refresh()
+  const refreshRoles = (): Promise<void> => roles.refresh()
   const ownership = new OwnershipIndex(join(dataDir, 'ownership.json'))
   const hosts = new TrustedHosts(join(dataDir, 'trusted-hosts.json'))
   // Live + persisted "默认用户工作空间" toggle: starts from config.defaultWorkspace
@@ -156,7 +166,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   const distIndex = config.distIndex === '' ? resolveDistIndex() : config.distIndex
   const gatewayConfig = { ...config, distIndex }
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts }
+  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles }
 
   // Capture the webRuntime LAN literals so the /api takeover trusts the
   // bound LAN addresses automatically (the shipped connection row read them
@@ -203,7 +213,14 @@ export function apply(ctx: Context, config: Config): void {
   // Browser identity for the DSH 0.2.3-alpha.1 connection seam: one tagged
   // owner Peer per live dsh_session, registered as a credential provider on
   // `connection.authentication` below.
-  const identity = createWebIdentity(ctx, store)
+  // Peer tags carry the tier resolved from the same visibility scope the
+  // dispatch guard enforces, so the two admission paths (this provider and the
+  // admit shadow) label a peer identically.
+  const peerRoleOf = (username: string, isAdmin: boolean): Role => {
+    const scope = roles.visibilityOf(username, isAdmin)
+    return scope.all ? 'owner' : (isAdmin ? 'admin' : 'user')
+  }
+  const identity = createWebIdentity(ctx, store, { roleOf: peerRoleOf })
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity)
 
   ctx.effect(() => ctx.webServer.register(loginPageRoute), 'dsh-login: /login')
@@ -233,7 +250,20 @@ export function apply(ctx: Context, config: Config): void {
     auth: 'anonymous',
     handler: createLogoutRedirectHandler(store),
   }), 'dsh-login: /logout')
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
+  for (const route of createAdminRoutes({
+    users,
+    store,
+    hosts,
+    defaultWorkspaceSetting,
+    remoteWebUiSetting,
+    sidebarSetting,
+    remoteWebUiCompat,
+    onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50),
+    roles,
+    ownership,
+    sessionSource: () => createHostSessionSource(ctx),
+    onAccountsChanged: refreshRoles,
+  })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)
   }
   // Boot-time application of the remote-web-ui compatibility toggle. Deferred
@@ -278,6 +308,15 @@ export function apply(ctx: Context, config: Config): void {
     )
   })
 
+  // Owner/admin/user visibility (derived from the role cache, never persisted
+  // on the credential record). The owner keeps the historical admin path; an
+  // ordinary admin keeps the full method surface but its list responses are
+  // narrowed to itself plus ordinary users, and its raw routes check the same
+  // visible scope. Shared by the bridge wall and the dispatch guard so the two
+  // seams cannot disagree about the tier.
+  const visibility = (username: string, isAdmin: boolean) => roles.visibilityOf(username, isAdmin)
+  const visibleOwnedProvider = (owners: ReadonlySet<string>) => probeVisibleSessionIds(owners, ownership, createHostSessionSource(ctx))
+
   // DSH ≥ 0.1.6-alpha.2: the native connection row fires `connection/request`
   // on its shared /api route before bridging. dsh-login registers a wall
   // (default on, config.apiBridgeAuth) so /api requires a live dsh-login
@@ -309,6 +348,8 @@ export function apply(ctx: Context, config: Config): void {
         ownership,
         quietDenials: config.quietDenials,
         ownedProvider,
+        visibility,
+        visibleOwnedProvider,
         provisioner,
         onUnknownMethod: reportUnknownMethod,
       }), { global: true }),
@@ -336,6 +377,11 @@ export function apply(ctx: Context, config: Config): void {
       store,
       ownership,
       sessionSource: () => createHostSessionSource(ctx),
+      // Same tier resolver as the bridge wall: the dispatch guard resolves the
+      // live scope per call, so an owner promotion (or a stale peer tag) can
+      // never widen or narrow the enforced set by accident.
+      visibility: (user: { username: string; isAdmin: boolean }) => roles.visibilityOf(user.username, user.isAdmin),
+      visibleOwnedProvider,
     }
     ctx.inject(['connection', 'typertGateway'], (fork) => {
       fork.effect(() => {

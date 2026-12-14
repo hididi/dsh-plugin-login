@@ -11,15 +11,28 @@
 import type { ServerResponse, IncomingMessage } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { Session, SessionStore } from '../state/session.ts'
-import type { UserStore } from '../state/users.ts'
+import type { UserRecord, UserStore } from '../state/users.ts'
 import { MAX_HOST_LENGTH, isBareAuthority } from '../state/hosts.ts'
 import type { TrustedHosts } from '../state/hosts.ts'
+import type { OwnershipIndex } from '../state/ownership.ts'
+import type { RoleIndex } from '../state/roles.ts'
 import { readBody, sendJson } from '../lib/http-json.ts'
 import { extractSessionToken } from '../lib/auth.ts'
 import type { DefaultWorkspaceSetting } from '../state/workspace-setting.ts'
 import type { BooleanSetting } from '../lib/boolean-setting.ts'
 import type { CompatApplyResult } from '../seam/remote-web-ui-compat.ts'
 import { deriveCapabilities } from '../policy/capabilities.ts'
+import { probeSessionItems, visibleSessionClosure, type SessionListSnapshot, type SessionListSource } from '../policy/bridge-list-filter.ts'
+import { ALL_VISIBLE, type Role, type Visibility } from '../policy/visibility.ts'
+
+/** One session row of GET /api/auth/admin/user-sessions. */
+interface UserSessionEntry {
+  sessionId: string
+  updatedAt: number
+  running: boolean
+  cwd: string
+  title?: string
+}
 
 /** Shared dependencies for the admin routes. */
 export interface AdminDeps {
@@ -35,6 +48,14 @@ export interface AdminDeps {
   sidebarSetting?: BooleanSetting
   /** Runtime applier of the compat flag to remote-web-ui (returns the outcome). */
   onRemoteWebUiApply?: (enabled: boolean) => Promise<CompatApplyResult>
+  /** Synchronous role cache (tier derivation). Optional for back-compat. */
+  roles?: RoleIndex
+  /** Ownership sidecar used to attribute live sessions to accounts. Optional for back-compat. */
+  ownership?: OwnershipIndex
+  /** Lazy live session-list source for the user-sessions view. Optional for back-compat. */
+  sessionSource?: () => SessionListSource | undefined
+  /** Fired after every mutation that changes accounts, so the role cache follows it. */
+  onAccountsChanged?: () => void | Promise<void>
 }
 
 /** Resolve the live session from the request cookie, if any. */
@@ -58,6 +79,13 @@ async function readJsonObject(req: IncomingMessage): Promise<Record<string, unkn
   } catch {
     return null
   }
+}
+
+/** Best-effort role-cache refresh after a successful account mutation. */
+async function notifyAccountsChanged(deps: AdminDeps): Promise<void> {
+  try {
+    await deps.onAccountsChanged?.()
+  } catch { /* the role cache keeps its previous snapshot */ }
 }
 
 /** Admin gate: 401 without a session, 403 for non-admin sessions, else the session. */
@@ -131,6 +159,7 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
     } catch {
       return sendJson(res, 400, { error: 'bad request' })
     }
+    await notifyAccountsChanged(deps)
     return sendJson(res, 201, { ok: true })
   } }
 
@@ -149,6 +178,7 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
       if (message.includes('unknown user')) return sendJson(res, 404, { error: 'unknown user' })
       return sendJson(res, 400, { error: 'bad request' })
     }
+    await notifyAccountsChanged(deps)
     // A password change must force re-login with the new password: revoke
     // the user's live cookie sessions so old cookies stop working.
     deps.store.revokeAllFor(username)
@@ -167,6 +197,7 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
       return sendJson(res, 409, { error: 'cannot remove the last admin' })
     }
     await deps.users.remove(target)
+    await notifyAccountsChanged(deps)
     // The removed user must lose access immediately: revoke their live
     // cookie sessions so a stale cookie cannot ride out the TTL.
     deps.store.revokeAllFor(target)
@@ -220,10 +251,86 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
       return sendJson(res, 409, { error: 'cannot disable the last enabled admin' })
     }
     await deps.users.setDisabled(target, body.disabled)
+    await notifyAccountsChanged(deps)
     // Disabling must bite immediately: revoke the user's live cookie
     // sessions so a stale cookie cannot ride out the TTL.
     if (body.disabled) deps.store.revokeAllFor(target)
     return sendJson(res, 200, { ok: true })
+  } }
+
+  // Live session inventory for the management panel, grouped by account and
+  // narrowed to the caller's visibility scope: the owner sees every account,
+  // an ordinary admin sees itself plus ordinary users (never another admin or
+  // the owner), and nothing outside the scope appears at all. Sessions come
+  // from the live gateway list and are attributed through the ownership
+  // sidecar (with lineage closure), so a subagent/fork is listed under its
+  // parent's owner. `complete:false` means the live probe failed: the account
+  // list is still returned, with empty session arrays.
+  const userSessionsRoute: WebRoute = { kind: 'exact', path: '/api/auth/admin/user-sessions', handler: async (req, res) => {
+    const session = requireAdmin(deps, req, res)
+    if (session === undefined) return
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' })
+    const roles = deps.roles
+    // Re-read the account set before deriving the scope so a just-created or
+    // just-deleted account (and owner promotion) is reflected here.
+    if (roles !== undefined) await roles.refresh()
+    let records: UserRecord[]
+    try {
+      records = await deps.users.list()
+    } catch {
+      return sendJson(res, 500, { error: 'users unavailable' })
+    }
+    // No role index (old tests/compositions): preserve the historical admin
+    // view instead of hiding every account behind a missing dependency.
+    const scope: Visibility = roles === undefined ? ALL_VISIBLE : roles.visibilityOf(session.user, session.isAdmin)
+    const visibleOwners: ReadonlySet<string> = scope.all
+      ? new Set(records.map(record => record.username))
+      : scope.owners
+    const ownership = deps.ownership
+    let source: SessionListSource | undefined
+    try {
+      source = deps.sessionSource?.()
+    } catch {
+      source = undefined
+    }
+    const probe: SessionListSnapshot = ownership === undefined
+      ? { records: [], headers: [], complete: false }
+      : await probeSessionItems(source)
+    const visibleSessionIds = ownership === undefined
+      ? new Set<string>()
+      : visibleSessionClosure(visibleOwners, probe.headers, ownership)
+    const sessionsByOwner = new Map<string, UserSessionEntry[]>()
+    if (ownership !== undefined) {
+      for (const item of probe.records) {
+        const sessionId = item.sessionId
+        if (typeof sessionId !== 'string' || sessionId === '') continue
+        if (!visibleSessionIds.has(sessionId)) continue
+        const owner = ownership.lookup(sessionId)
+        if (owner === undefined || !visibleOwners.has(owner)) continue
+        const entry: UserSessionEntry = {
+          sessionId,
+          updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+          running: item.running === true,
+          cwd: typeof item.cwd === 'string' ? item.cwd : '',
+        }
+        // Optional on the wire: omit it entirely rather than emitting null.
+        if (typeof item.title === 'string' && item.title !== '') entry.title = item.title
+        const list = sessionsByOwner.get(owner)
+        if (list === undefined) sessionsByOwner.set(owner, [entry])
+        else list.push(entry)
+      }
+    }
+    const users: Array<{ username: string; role: Role; sessions: UserSessionEntry[] }> = []
+    for (const record of records) {
+      if (!scope.all && !scope.sees(record.username)) continue
+      const role = roles === undefined
+        ? (record.isAdmin ? 'admin' : 'user')
+        : roles.roleOf(record.username, record.isAdmin)
+      const sessions = sessionsByOwner.get(record.username) ?? []
+      sessions.sort((a, b) => b.updatedAt - a.updatedAt)
+      users.push({ username: record.username, role, sessions })
+    }
+    return sendJson(res, 200, { ok: true, complete: ownership !== undefined && probe.complete, users })
   } }
 
   // Live + persisted "默认用户工作空间" toggle. The /api provisioner reads it
@@ -271,7 +378,7 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() })
   } }
 
-  const routes: WebRoute[] = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable]
+  const routes: WebRoute[] = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute]
   if (hostsRoute !== undefined) routes.push(hostsRoute)
   if (settingRoute !== undefined) routes.push(settingRoute)
   if (remoteSettingRoute !== undefined) routes.push(remoteSettingRoute)

@@ -1,0 +1,67 @@
+# Three-tier session visibility: owner / admin / user
+
+Status: implemented at the seams (`src/policy/visibility.ts`,
+`src/state/roles.ts`, the `/api` bridge wall, the dispatch-seam guard, and
+`GET /api/auth/admin/user-sessions`).
+
+Until this change `isAdmin` was a bypass: every admin saw every session, so two
+admins shared one view and could address each other's sessions by id. The
+deployment needs a first administrator (`owner`) distinct from ordinary admins,
+without changing the stored credential payload.
+
+## Tiers
+
+| Tier | Derived from | Session visibility |
+|------|--------------|--------------------|
+| `owner` (第一管理员) | the `isAdmin` record with the smallest `createdAt` (ties break on username ascending) | every account's sessions |
+| `admin` (普通管理员) | every other `isAdmin` record | its own sessions plus every ordinary user's sessions; it MUST NOT see another admin's or the owner's |
+| `user` | every non-admin record | its own sessions only (unchanged) |
+
+## Owner derivation, and what happens on deletion
+
+The owner is **derived from the stored user records**, not persisted. The
+credential payload (`${password}_USERS`) keeps its historical fields
+(`username`, `hash`, `salt`, `isAdmin`, `createdAt`, optional `lastLoginAt` /
+`disabled`); no `role`/`owner` field is added, so an older build still reads the
+same store and no migration is needed.
+
+Consequence: **deleting the owner account promotes the next-earliest admin to
+owner.** The promotion is effective after the role cache refreshes, which the
+plugin triggers in the same request that removes the account
+(`src/http/admin-api.ts` → `onAccountsChanged` → `RoleIndex.refresh()`), and
+also on the next login or boot. The admin API still refuses to remove the last
+admin outright (`cannot remove the last admin`), so a deployment always keeps at
+least one administrator, and therefore exactly one owner.
+
+Roles are evaluated fail-closed:
+
+- an account missing from the role snapshot is an ordinary `user` (never
+  `admin`/`owner`) until a refresh sees it;
+- a session whose `isAdmin` bit is false is never treated as admin/owner, even
+  if the snapshot still says it is;
+- a failed refresh keeps the previous snapshot; a first failed refresh leaves
+  an empty snapshot (everyone is a `user` until it succeeds).
+
+## Enforcement seams
+
+| Surface | Module | Rule |
+|---------|--------|------|
+| `/api` unary bridge | `src/seam/api-bridge-auth.ts` | owner: record-only observation, no filtering (the historical admin path). Non-owner admin: full method surface (no `USER_ALLOWED` gate), raw routes check `scope.sees(ownership.lookup(sessionId))`, list methods (`session.list`, `session.search`, `workspace.list`) narrow the response to the visible owned set, record methods still attribute to the caller. Ordinary user: unchanged. |
+| Remote dispatch / streams | `src/seam/dispatch-guard.ts` | owner: pass. Non-owner admin: skip the wire-surface method-classification denial but still run the guarded-id check against the visible scope (so `session.state {sessionId: <other admin's>}` is denied); its `workspace.follow` stream is narrowed like an ordinary user's, over its visible owners. Ordinary user: unchanged. |
+| Management view | `GET /api/auth/admin/user-sessions` | admin-gated live session inventory, grouped by account and narrowed to the caller's visibility scope; `complete:false` when the live session probe fails. |
+
+Peer tags carry the tier resolved at admission (`PeerUser.role`) so follow
+filtering and diagnostics can read it, but the enforcing seams consult the live
+`RoleIndex` on every call: a promotion (or a stale tag) can never widen access.
+
+Lineage is attributed to the parent's owner everywhere: a subagent/fork created
+under alice's session remains alice's even when an admin's wider visible set
+produced the closure, because `visibleSessionClosure` records newly discovered
+children against the owner of the parent session.
+
+## Compatibility
+
+`visibility` is an optional dependency of both seams. A host that does not wire
+it (older tests, a deployment that composes the wall directly) keeps the exact
+pre-tier behavior: `isAdmin` bypasses isolation. `src/index.ts` always wires the
+`RoleIndex`, so the shipped plugin runs in tiered mode.

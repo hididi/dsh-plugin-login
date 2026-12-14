@@ -36,6 +36,19 @@ export interface LoginDeps {
   hosts?: TrustedHosts
   /** Whether auto-learning a successful login's Host is enabled (config.autoTrustHosts). */
   autoTrust?: boolean
+  /**
+   * Fired after a successful login/setup so the role cache learns the account
+   * before the session is minted. Best-effort: a refresh failure never fails
+   * the login (the previous snapshot stays in force).
+   */
+  onAccountsChanged?: () => void | Promise<void>
+}
+
+/** Best-effort role-cache refresh; never fails the admitted login/setup. */
+async function notifyAccountsChanged(deps: LoginDeps): Promise<void> {
+  try {
+    await deps.onAccountsChanged?.()
+  } catch { /* the role cache keeps its previous snapshot */ }
 }
 
 /** Parse and validate a `{username, password}` JSON body; null on bad input. */
@@ -86,6 +99,9 @@ export function createLoginHandler(deps: LoginDeps): WebRoute['handler'] {
     // Best-effort audit stamp (shown in 设置-用户管理): never fail a
     // verified login over it.
     await deps.users.touchLastLogin(record.username).catch(() => {})
+    // The account exists (and may be the derived owner), so the synchronous
+    // role cache has to know it before this session is used.
+    await notifyAccountsChanged(deps)
     const session = deps.store.create(record.username, record.isAdmin)
     if (deps.autoTrust === true && deps.hosts !== undefined) learnRequestHost(req, deps.hosts)
     res.setHeader('Set-Cookie', buildCookieHeader(session.token, deps.sessionTtl))
@@ -160,6 +176,8 @@ export function createSetupHandler(deps: LoginDeps): WebRoute['handler'] {
     // First-time setup both creates the forced-admin account and signs it
     // in, so its last-login stamp starts at creation.
     await deps.users.touchLastLogin(record.username).catch(() => {})
+    // The first account is the owner: refresh before minting its session.
+    await notifyAccountsChanged(deps)
     const session = deps.store.create(record.username, record.isAdmin)
     if (deps.autoTrust === true && deps.hosts !== undefined) learnRequestHost(req, deps.hosts)
     res.setHeader('Set-Cookie', buildCookieHeader(session.token, deps.sessionTtl))

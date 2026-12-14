@@ -82,6 +82,25 @@ function (require) {
 .dshlu-account-role { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); }
 .dshlu-empty { padding: 8px 14px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
 .dshlu-loading { padding: 8px 14px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
+/* 按用户查看会话: bordered account rows that expand into their session list.
+   Rows are <button>s so the whole line is a keyboard-reachable target; the
+   default chrome is stripped and every colour comes from theme tokens. */
+.dshlu-userlist { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.dshlu-user { display: flex; flex-direction: column; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; }
+.dshlu-userrow { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; padding: 8px 12px; border: 0; background: transparent; color: inherit; font-family: inherit; font-size: 14px; line-height: 22px; text-align: left; cursor: pointer; }
+.dshlu-userrow:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshlu-userrow:focus-visible { outline: 2px solid var(--dsw-alias-border-interactive); outline-offset: -2px; }
+.dshlu-usermeta { margin-left: auto; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); white-space: nowrap; }
+.dshlu-userchevron { flex: none; width: 16px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); text-align: center; }
+.dshlu-sessions { display: flex; flex-direction: column; border-top: 1px solid var(--dsw-alias-border-l2); }
+.dshlu-sessionrow { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; width: 100%; padding: 8px 12px 8px 20px; border: 0; border-top: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font-family: inherit; font-size: 14px; line-height: 22px; text-align: left; cursor: pointer; }
+.dshlu-sessions .dshlu-sessionrow:first-child { border-top: 0; }
+.dshlu-sessionrow:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshlu-sessionrow:focus-visible { outline: 2px solid var(--dsw-alias-border-interactive); outline-offset: -2px; }
+.dshlu-sessionhead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-weight: 500; }
+.dshlu-sessiontitle { min-width: 0; overflow-wrap: anywhere; }
+.dshlu-sessionmeta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); }
+.dshlu-sessioncwd { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dshlu-dialog-fields { display: flex; flex-direction: column; gap: 10px; }
 .dshlu-dialog-desc { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
 .dshlu-hostlist { display: flex; flex-direction: column; gap: 8px; }
@@ -169,6 +188,22 @@ function (require) {
     'stats.disabled': '已禁用',
     'table.title': '账户列表',
     'table.count': '共 {n} 个',
+    'sessions.title': '按用户查看会话',
+    'sessions.intro': '按账户列出可见会话：点击用户展开列表，点击会话打开；当前界面未提供会话导航时改为复制会话 ID。',
+    'sessions.users': '共 {n} 个用户',
+    'sessions.count': '{n} 个会话',
+    'sessions.role.owner': '首管理员',
+    'sessions.role.admin': '管理员',
+    'sessions.role.user': '普通用户',
+    'sessions.empty': '暂无可见用户',
+    'sessions.noSessions': '该用户暂无会话',
+    'sessions.error': '加载会话失败',
+    'sessions.running': '运行中',
+    'sessions.updatedAt': '更新于',
+    'sessions.open': '打开会话',
+    'sessions.copied': '已复制会话 ID',
+    'sessions.copyFailed': '复制会话 ID 失败',
+    'sessions.openFailed': '打开会话失败',
     'access.title': '登录与访问',
     'status.never': '从未登录',
     'role.admin': '管理员',
@@ -243,6 +278,22 @@ function (require) {
     'stats.disabled': 'Disabled',
     'table.title': 'Accounts',
     'table.count': '{n} total',
+    'sessions.title': 'Sessions by user',
+    'sessions.intro': 'List the visible sessions for each account: click a user to expand, click a session to open it. When the UI offers no session navigation, the session ID is copied instead.',
+    'sessions.users': '{n} users',
+    'sessions.count': '{n} sessions',
+    'sessions.role.owner': 'owner',
+    'sessions.role.admin': 'admin',
+    'sessions.role.user': 'user',
+    'sessions.empty': 'No visible users',
+    'sessions.noSessions': 'No sessions for this user',
+    'sessions.error': 'Failed to load sessions',
+    'sessions.running': 'running',
+    'sessions.updatedAt': 'updated',
+    'sessions.open': 'Open session',
+    'sessions.copied': 'Session ID copied',
+    'sessions.copyFailed': 'Failed to copy session ID',
+    'sessions.openFailed': 'Failed to open session',
     'access.title': 'Sign-in & access',
     'status.never': 'never',
     'role.admin': 'admin',
@@ -346,6 +397,88 @@ function (require) {
     return d.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
   }
 
+  /** Last path segment of a cwd, for a compact session row. */
+  function baseName(path) {
+    var text = String(path)
+    var parts = text.split(/[\\/]+/)
+    while (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
+    return parts.length > 0 ? parts[parts.length - 1] : text
+  }
+
+  /** Short, selectable stand-in when a session has no title. */
+  function shortSessionId(sessionId) {
+    return sessionId.length > 8 ? sessionId.slice(0, 8) + '…' : sessionId
+  }
+
+  /**
+   * Error text for the user-sessions endpoint. The host contract uses
+   * `{ ok: false, error: { code, message } }`, while the older admin endpoints
+   * used a bare `error` string; accept both, then fall back to the HTTP status.
+   */
+  function failureText(res, data) {
+    if (data !== null && typeof data === 'object') {
+      var error = data.error
+      if (typeof error === 'string' && error.length > 0) return error
+      if (error !== null && typeof error === 'object' && typeof error.message === 'string' && error.message.length > 0) return error.message
+    }
+    return 'HTTP ' + String(res !== null && res !== undefined && res.status !== undefined ? res.status : '?')
+  }
+
+  /**
+   * Shape-check the user-sessions payload instead of trusting it: one bad row
+   * must not blank the block, and unknown roles degrade to 普通用户.
+   */
+  function normalizeSessionUsers(raw) {
+    if (!Array.isArray(raw)) return []
+    var users = []
+    raw.forEach(function (entry) {
+      if (entry === null || typeof entry !== 'object') return
+      if (typeof entry.username !== 'string' || entry.username.length === 0) return
+      var sessions = []
+      if (Array.isArray(entry.sessions)) {
+        entry.sessions.forEach(function (session) {
+          if (session === null || typeof session !== 'object') return
+          if (typeof session.sessionId !== 'string' || session.sessionId.length === 0) return
+          sessions.push({
+            sessionId: session.sessionId,
+            updatedAt: typeof session.updatedAt === 'number' && isFinite(session.updatedAt) ? session.updatedAt : 0,
+            running: session.running === true,
+            cwd: typeof session.cwd === 'string' && session.cwd.length > 0 ? session.cwd : undefined,
+            title: typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined,
+          })
+        })
+      }
+      users.push({
+        username: entry.username,
+        role: entry.role === 'owner' || entry.role === 'admin' ? entry.role : 'user',
+        sessions: sessions,
+      })
+    })
+    return users
+  }
+
+  /**
+   * Admin-only per-user session inventory. Never throws: any HTTP/parse
+   * failure resolves to an empty list plus an error notice so the rest of the
+   * 用户管理 panel stays usable (a non-admin reaching the settings section,
+   * an older host without the route, a proxy HTML error page, …).
+   */
+  async function loadUserSessions() {
+    var res
+    try {
+      // Bounded like fetchMe: a stalled route must not pin the block loading.
+      res = await fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+    } catch (err) {
+      return { status: 'error', users: [], error: err instanceof Error ? err.message : String(err) }
+    }
+    var data = null
+    try { data = await res.json() } catch (err) { data = null }
+    if (!res.ok || data === null || typeof data !== 'object' || data.ok !== true) {
+      return { status: 'error', users: [], error: failureText(res, data) }
+    }
+    return { status: 'ready', users: normalizeSessionUsers(data.users), error: '' }
+  }
+
   // ---- shared pieces ----
   function Badge(tone, key, t, n) {
     var label = n === undefined ? t(key) : t(key).replace('{n}', String(n))
@@ -443,6 +576,161 @@ function (require) {
     // own card, where the section is a stack of self-contained cards.
     if (props.as === 'row') return h('div', { className: 'dshlu-settingrow' }, row)
     return h('div', { className: 'dshlu-card' }, row)
+  }
+
+  /**
+   * 按用户查看会话 / Sessions by user: a bordered block inside 用户管理 that
+   * lists the sessions the host reports for each visible account. A user row
+   * expands its sessions; a session row asks the UI workspace to open it and
+   * falls back to copying the session id when that service is unavailable.
+   *
+   * The block is deliberately self-contained (its own fetch, notice and
+   * expand state) and never throws on a bad payload: the admin panel above it
+   * must keep working even when this endpoint is missing or forbidden.
+   */
+  function SessionsByUser(props) {
+    var t = props.t
+    var ctx = props.ctx
+    var isBlock = props.layout === 'main'
+
+    var dataState = useState({ status: 'loading', users: [], error: '' })
+    var data = dataState[0]
+    var setData = dataState[1]
+    var openState = useState('')
+    var openUser = openState[0]
+    var setOpenUser = openState[1]
+    var noticeState = useState({ kind: '', text: '' })
+    var notice = noticeState[0]
+    var setNotice = noticeState[1]
+
+    var refresh = useCallback(function () {
+      void loadUserSessions().then(function (next) {
+        setData(next)
+        // Drop the expanded row when its user disappeared from the payload.
+        setOpenUser(function (current) {
+          var stillThere = next.users.some(function (u) { return u.username === current })
+          return stillThere ? current : ''
+        })
+      })
+    }, [])
+    useEffect(function () { refresh() }, [refresh])
+
+    var copySessionId = function (sessionId) {
+      var clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+      if (clipboard === null || clipboard === undefined || typeof clipboard.writeText !== 'function') {
+        setNotice({ kind: 'error', text: t('sessions.copyFailed') })
+        return
+      }
+      void clipboard.writeText(sessionId).then(function () {
+        setNotice({ kind: 'success', text: t('sessions.copied') + ' · ' + sessionId })
+      }, function () {
+        setNotice({ kind: 'error', text: t('sessions.copyFailed') })
+      })
+    }
+
+    var openSession = function (sessionId) {
+      var workspace = ctx !== null && ctx !== undefined ? ctx.uiWorkspace : undefined
+      if (workspace !== null && workspace !== undefined && typeof workspace.openSession === 'function') {
+        try {
+          var result = workspace.openSession({ sessionId: sessionId })
+          if (result !== null && result !== undefined && typeof result.catch === 'function') {
+            result.catch(function (err) {
+              setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+            })
+          }
+        } catch (err) {
+          setNotice({ kind: 'error', text: t('sessions.openFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+        }
+        return
+      }
+      copySessionId(sessionId)
+    }
+
+    var roleTone = function (role) {
+      return role === 'owner' || role === 'admin' ? 'admin' : 'muted'
+    }
+
+    var renderSession = function (session) {
+      var label = session.title !== undefined ? session.title : shortSessionId(session.sessionId)
+      return h('button', {
+        key: session.sessionId,
+        type: 'button',
+        className: 'dshlu-sessionrow',
+        'data-session': session.sessionId,
+        title: t('sessions.open') + ' · ' + session.sessionId,
+        onClick: function () { openSession(session.sessionId) },
+      },
+        h('span', { className: 'dshlu-sessionhead' },
+          h('span', { className: 'dshlu-sessiontitle' }, label),
+          session.running ? Badge('online', 'sessions.running', t) : null),
+        h('span', { className: 'dshlu-sessionmeta' },
+          h('span', null, t('sessions.updatedAt') + ' ' + fmtDate(session.updatedAt)),
+          session.cwd !== undefined ? h('code', { className: 'dshlu-sessioncwd' }, baseName(session.cwd)) : null))
+    }
+
+    var renderUser = function (user) {
+      var open = openUser === user.username
+      var body = null
+      if (open) {
+        body = user.sessions.length === 0
+          ? h('div', { className: 'dshlu-empty' }, t('sessions.noSessions'))
+          : h('div', { className: 'dshlu-sessions' }, user.sessions.map(renderSession))
+      }
+      return h('div', { key: user.username, className: 'dshlu-user' },
+        h('button', {
+          type: 'button',
+          className: 'dshlu-userrow',
+          'data-user': user.username,
+          'aria-expanded': open ? 'true' : 'false',
+          onClick: function () {
+            setOpenUser(open ? '' : user.username)
+            setNotice({ kind: '', text: '' })
+          },
+        },
+          h('span', { className: 'dshlu-avatar', 'aria-hidden': 'true' }, user.username.slice(0, 1).toUpperCase()),
+          h('span', { className: 'dshlu-name' }, user.username),
+          Badge(roleTone(user.role), 'sessions.role.' + user.role, t),
+          h('span', { className: 'dshlu-usermeta' }, t('sessions.count').replace('{n}', String(user.sessions.length))),
+          h('span', { className: 'dshlu-userchevron', 'aria-hidden': 'true' }, open ? '−' : '+')),
+        body)
+    }
+
+    var noticeLine = notice.text.length > 0
+      ? h('p', { className: 'dshlu-notice dshlu-notice--' + notice.kind }, notice.text)
+      : null
+
+    var body
+    if (data.status === 'loading') {
+      body = h('div', { className: 'dshlu-loading' }, '…')
+    } else if (data.status === 'error') {
+      body = h('p', { className: 'dshlu-notice dshlu-notice--error' }, t('sessions.error') + ': ' + data.error)
+    } else if (data.users.length === 0) {
+      body = h('div', { className: 'dshlu-empty' }, t('sessions.empty'))
+    } else {
+      body = h('div', { className: 'dshlu-userlist' }, data.users.map(renderUser))
+    }
+
+    var loadNote = data.status === 'ready'
+      ? h('span', { className: 'dshlu-blockNote' }, t('sessions.users').replace('{n}', String(data.users.length)))
+      : null
+    var intro = h('p', { className: 'dshlu-intro' }, t('sessions.intro'))
+
+    // Main panel: one more titled section on the page. Settings column: a
+    // compact card in the existing stack.
+    if (isBlock) {
+      return h('section', { className: 'dshlu-block', 'data-block': 'sessions' },
+        h('div', { className: 'dshlu-blockHead' },
+          h('h2', { className: 'dshlu-blockTitle' }, t('sessions.title')),
+          loadNote),
+        intro,
+        noticeLine,
+        body)
+    }
+    return h('div', { className: 'dshlu-card', 'data-block': 'sessions' },
+      h('h3', null, t('sessions.title')),
+      intro,
+      noticeLine,
+      body)
   }
 
   /** Ordinary-user section: identity + logout. */
@@ -657,6 +945,10 @@ function (require) {
       h('h3', null, t('create.title')),
       createForm)
 
+    // Per-user session browser: the same component renders as a titled block
+    // in the main page and as a card in the settings column.
+    var sessionsCard = h(SessionsByUser, { t: t, ctx: props.ctx, layout: main ? 'main' : 'settings' })
+
     var resetDialog = h(Modal, {
       open: resetFor !== null,
       onClose: function () { setResetFor(null) },
@@ -849,6 +1141,7 @@ function (require) {
           statsRow,
           noticeLine,
           accountBlock,
+          sessionsCard,
           createBlock,
           hostsBlock,
           accessBlock,
@@ -863,6 +1156,7 @@ function (require) {
       h('p', { className: 'dshlu-intro' }, t('users.intro')),
       noticeLine,
       table,
+      sessionsCard,
       createCard,
       wsCard,
       rwuCard,
@@ -915,7 +1209,9 @@ function (require) {
           if (me === undefined) return
           var isAdmin = me.isAdmin === true
           var panelProps = function (layout) {
-            return { t: t, me: me, layout: layout, onSidebarVisible: setVisible }
+            // `ctx` carries the app client services (notably uiWorkspace) into
+            // the panel so a session row can open its workspace session.
+            return { t: t, me: me, layout: layout, ctx: sub, onSidebarVisible: setVisible }
           }
           // Main-sidebar entry state machine: the icon + main seat
           // (de)register live as the switch flips, no reload needed.

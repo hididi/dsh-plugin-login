@@ -34,6 +34,37 @@ export interface WireSessionHeader {
   parentSessionId?: string
 }
 
+/** One session.list probe: the raw items, their id/lineage view, and whether the probe answered. */
+export interface SessionListSnapshot {
+  /** Raw wire items, in upstream order. Empty when the probe failed. */
+  readonly records: ReadonlyArray<Record<string, unknown>>
+  /** The id/lineage subset the ownership closure consumes. */
+  readonly headers: readonly WireSessionHeader[]
+  /** False when no gateway answered or its payload was unrecognized. */
+  readonly complete: boolean
+}
+
+/**
+ * Extract the raw session items from a full session.list value. Accepts the
+ * bare controller value (`{ items: [...] }`) or a full `{ result: { ok, value } }`
+ * envelope (some gateway rows return the RPC envelope). Returns undefined when
+ * the shape does not match — callers treat that as "cannot enumerate".
+ */
+export function extractSessionRecords(value: unknown): Record<string, unknown>[] | undefined {
+  const items = envelopeValue(value)
+  if (items === undefined) return undefined
+  const record = items as { items?: unknown }
+  if (!Array.isArray(record.items)) return undefined
+  const records: Record<string, unknown>[] = []
+  for (const item of record.items) {
+    if (typeof item !== 'object' || item === null) return undefined
+    const sessionId = (item as { sessionId?: unknown }).sessionId
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    records.push(item as Record<string, unknown>)
+  }
+  return records
+}
+
 /**
  * Extract the session headers from a full session.list value. Accepts the
  * bare controller value (`{ items: [...] }`) or a full `{ result: { ok, value } }`
@@ -41,16 +72,12 @@ export interface WireSessionHeader {
  * the shape does not match — callers treat that as "cannot enumerate".
  */
 export function extractSessionItems(value: unknown): WireSessionHeader[] | undefined {
-  const items = envelopeValue(value)
-  if (items === undefined) return undefined
-  const record = items as { items?: unknown }
-  if (!Array.isArray(record.items)) return undefined
+  const records = extractSessionRecords(value)
+  if (records === undefined) return undefined
   const headers: WireSessionHeader[] = []
-  for (const item of record.items) {
-    if (typeof item !== 'object' || item === null) return undefined
-    const sessionId = (item as { sessionId?: unknown }).sessionId
-    if (typeof sessionId !== 'string' || sessionId === '') return undefined
-    const parentSessionId = (item as { parentSessionId?: unknown }).parentSessionId
+  for (const item of records) {
+    const sessionId = item.sessionId as string
+    const parentSessionId = item.parentSessionId
     headers.push(
       typeof parentSessionId === 'string' && parentSessionId !== ''
         ? { sessionId, parentSessionId }
@@ -74,20 +101,24 @@ export function envelopeValue(value: unknown): unknown {
 }
 
 /**
- * Owned-session closure: the sidecar's direct entries for `username` plus the
- * lineage closure over a full session list snapshot (a child of an owned
- * session is owned — subagents/forks). Newly attributed children are recorded
- * back into the sidecar, keeping it warm for the composed Remote guard (the
- * old `ownedSessionIds` behavior).
+ * Visible-session closure: the sidecar's direct entries for every visible
+ * owner plus the lineage closure over a full session list snapshot (a child of
+ * a visible session is visible — subagents/forks). Newly attributed children
+ * are recorded back into the sidecar against their PARENT's owner, never
+ * against a seed name: a subagent started by alice's session stays alice's,
+ * even when the viewer is an admin looking at a wider visible set.
  */
-export function ownedSessionClosure(
-  username: string,
+export function visibleSessionClosure(
+  owners: ReadonlySet<string>,
   items: readonly WireSessionHeader[],
   ownership: OwnershipIndex,
 ): Set<string> {
-  const owned = new Set<string>()
+  const visible = new Set<string>()
+  const attributed = new Map<string, string>()
   for (const [sid, owner] of ownership.entries()) {
-    if (owner === username) owned.add(sid)
+    if (!owners.has(owner)) continue
+    visible.add(sid)
+    attributed.set(sid, owner)
   }
   const byParent = new Map<string, string[]>()
   for (const item of items) {
@@ -99,39 +130,94 @@ export function ownedSessionClosure(
   let grew = true
   while (grew) {
     grew = false
-    for (const sid of [...owned]) {
+    for (const sid of [...visible]) {
+      const owner = attributed.get(sid)
+      if (owner === undefined) continue
       for (const child of byParent.get(sid) ?? []) {
-        if (!owned.has(child)) {
-          owned.add(child)
-          ownership.record(child, username)
-          grew = true
-        }
+        if (visible.has(child)) continue
+        visible.add(child)
+        attributed.set(child, owner)
+        ownership.record(child, owner)
+        grew = true
       }
     }
   }
-  return owned
+  return visible
 }
 
 /**
- * Probe the caller's owned-session set through the live gateway's full
- * `session.list`. Best-effort: without a gateway, or when the probe fails or
- * returns an unrecognized shape, the sidecar's direct entries answer alone
+ * Single-owner convenience wrapper preserved for existing callers/tests.
+ * @param username - the only visible owner.
+ * @param items - the session list snapshot headers.
+ * @param ownership - the ownership sidecar.
+ * @returns that user's owned-session closure.
+ */
+export function ownedSessionClosure(
+  username: string,
+  items: readonly WireSessionHeader[],
+  ownership: OwnershipIndex,
+): Set<string> {
+  return visibleSessionClosure(new Set([username]), items, ownership)
+}
+
+/**
+ * Probe the live session list once, keeping both the raw items (the admin
+ * user-sessions view reads `updatedAt`/`running`/`cwd`/`title` from them) and
+ * the header subset the closure needs. `complete: false` is the fail-closed
+ * signal: no gateway, a failed call, or an unrecognized shape.
+ * @param gateway - the live session list source, when available.
+ * @returns the probe snapshot.
+ */
+export async function probeSessionItems(gateway: SessionListSource | undefined): Promise<SessionListSnapshot> {
+  if (gateway === undefined) return { records: [], headers: [], complete: false }
+  try {
+    const value = await gateway.invoke({ namespace: 'session', method: 'list', args: {} })
+    const records = extractSessionRecords(value)
+    if (records === undefined) return { records: [], headers: [], complete: false }
+    const headers: WireSessionHeader[] = []
+    for (const record of records) {
+      const sessionId = record.sessionId as string
+      const parentSessionId = record.parentSessionId
+      headers.push(
+        typeof parentSessionId === 'string' && parentSessionId !== ''
+          ? { sessionId, parentSessionId }
+          : { sessionId },
+      )
+    }
+    return { records, headers, complete: true }
+  } catch {
+    return { records: [], headers: [], complete: false }
+  }
+}
+
+/**
+ * Probe the visible-session set of a set of owners through the live gateway's
+ * full `session.list`. Best-effort: without a gateway, or when the probe fails
+ * or returns an unrecognized shape, the sidecar's direct entries answer alone
  * (never `undefined` — filtering degrades, it does not open up).
+ */
+export async function probeVisibleSessionIds(
+  owners: ReadonlySet<string>,
+  ownership: OwnershipIndex,
+  gateway: SessionListSource | undefined,
+): Promise<Set<string>> {
+  const snapshot = await probeSessionItems(gateway)
+  return visibleSessionClosure(owners, snapshot.headers, ownership)
+}
+
+/**
+ * Single-owner convenience wrapper preserved for existing callers/tests.
+ * @param username - the only visible owner.
+ * @param ownership - the ownership sidecar.
+ * @param gateway - the live session list source, when available.
+ * @returns that user's owned-session set.
  */
 export async function probeOwnedSessionIds(
   username: string,
   ownership: OwnershipIndex,
   gateway: SessionListSource | undefined,
 ): Promise<Set<string>> {
-  let items: WireSessionHeader[] = []
-  if (gateway !== undefined) {
-    try {
-      const value = await gateway.invoke({ namespace: 'session', method: 'list', args: {} })
-      const extracted = extractSessionItems(value)
-      if (extracted !== undefined) items = extracted
-    } catch { /* probe is best-effort; the sidecar still answers */ }
-  }
-  return ownedSessionClosure(username, items, ownership)
+  return probeVisibleSessionIds(new Set([username]), ownership, gateway)
 }
 
 /**

@@ -49,13 +49,18 @@ interface SlotEntry {
   render: (props: unknown) => unknown
 }
 
-function makeCtx() {
+function makeCtx(options: {
+  uiWorkspace?: { openSession: (input: { sessionId: string }) => unknown }
+} = {}) {
   const sections: SlotEntry[] = []
   const panels: SlotEntry[] = []
   const mains: SlotEntry[] = []
   const disposers: Array<() => void> = []
   const stats = { registered: 0, unregistered: 0 }
   const base = {
+    // Client services the panel may consume. uiWorkspace is optional: when
+    // absent the session browser falls back to copying the session id.
+    ...(options.uiWorkspace ? { uiWorkspace: options.uiWorkspace } : {}),
     effect(fn: () => (() => void) | undefined): (() => void) | undefined {
       const dispose = fn()
       if (typeof dispose === 'function') disposers.push(dispose)
@@ -235,6 +240,15 @@ function byClass(tree: unknown, className: string): El[] {
   })
 }
 
+/** Flatten an element tree to its text content (for notice/label assertions). */
+function textOf(node: unknown): string {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  const el = node as El
+  return (Array.isArray(el.children) ? el.children : []).map(textOf).join('')
+}
+
 describe('sidebar visibility toggle (侧边栏显示)', () => {
   it('hides the main-sidebar 用户管理 entry while the settings section stays put', async () => {
     const { ctx, sections, panels, mains } = makeCtx()
@@ -354,21 +368,21 @@ describe('main-panel layout (主界面展示)', () => {
 
   it('stacks the page as titled blocks instead of loose cards', async () => {
     const { mainTree, settingsTree } = await renderAdmin()
-    // Four blocks: accounts (table), create user, trusted hosts, sign-in &
-    // access. One wide column reads better than ragged card columns: the
-    // short create card left a hole beside the tall hosts card.
-    expect(byClass(mainTree, 'dshlu-block')).toHaveLength(4)
-    expect(byClass(mainTree, 'dshlu-blockTitle')).toHaveLength(4)
-    expect(byClass(mainTree, 'dshlu-blockHead')).toHaveLength(4)
+    // Five blocks: accounts (table), sessions by user, create user, trusted
+    // hosts, sign-in & access. One wide column reads better than ragged card
+    // columns: the short create card left a hole beside the tall hosts card.
+    expect(byClass(mainTree, 'dshlu-block')).toHaveLength(5)
+    expect(byClass(mainTree, 'dshlu-blockTitle')).toHaveLength(5)
+    expect(byClass(mainTree, 'dshlu-blockHead')).toHaveLength(5)
     // The three switches are setting ROWS inside the access block, not cards.
     expect(byClass(mainTree, 'dshlu-settingrow')).toHaveLength(3)
     expect(byClass(mainTree, 'dshlu-card')).toHaveLength(0)
     expect(sidebarInputs(mainTree)).toHaveLength(1)
-    // Both placeholder loaders (account list + trusted hosts) sit inside the
-    // page while the probe-driven requests have not settled in this stub.
-    expect(byClass(mainTree, 'dshlu-loading')).toHaveLength(2)
-    // The settings column keeps its five self-contained cards.
-    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(5)
+    // All three placeholder loaders (account list + sessions + trusted hosts)
+    // sit inside the page while the probe-driven requests have not settled.
+    expect(byClass(mainTree, 'dshlu-loading')).toHaveLength(3)
+    // The settings column keeps its six self-contained cards.
+    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(6)
     expect(byClass(settingsTree, 'dshlu-settingrow')).toHaveLength(0)
   })
 
@@ -388,5 +402,235 @@ describe('main-panel layout (主界面展示)', () => {
     expect(source).toContain("'access.title'")
     // The 720px cap stays on the settings section only.
     expect(source).toContain('.dshlu-section { display: flex; flex-direction: column; gap: 12px; max-width: 720px;')
+  })
+})
+
+/**
+ * Minimal hook runtime for the session browser: React's state/effect timing is
+ * what the expand-then-open flow depends on, so these tests mount the real
+ * factory against a stub that keeps state by hook order and lets the test
+ * explicitly run the mount effects and re-render.
+ */
+interface HookRuntime {
+  cursor: number
+  states: unknown[]
+  effects: Array<() => void | (() => void)>
+  cleanups: Array<() => void>
+}
+
+function makeHookRequire() {
+  const runtime: HookRuntime = { cursor: 0, states: [], effects: [], cleanups: [] }
+  const primitives = {
+    Button: 'Button', Input: 'Input', Modal: 'Modal', RiskConfirmation: 'RiskConfirmation',
+  }
+  const React = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    Fragment: 'Fragment',
+    useState: (initial: unknown) => {
+      const index = runtime.cursor++
+      if (!(index in runtime.states)) {
+        runtime.states[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+      }
+      const setState = (next: unknown) => {
+        const previous = runtime.states[index]
+        runtime.states[index] = typeof next === 'function'
+          ? (next as (current: unknown) => unknown)(previous)
+          : next
+      }
+      return [runtime.states[index], setState]
+    },
+    useEffect: (fn: () => void | (() => void)) => { runtime.effects.push(fn) },
+    useCallback: (fn: unknown) => fn,
+  }
+  const require = vi.fn((spec: string) => {
+    if (spec === 'react') return React
+    if (spec === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    throw new Error(`unexpected require: ${spec}`)
+  })
+  return { runtime, require }
+}
+
+function textResponse(body: unknown) {
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+}
+
+function okSessionsResponse() {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      users: [
+        {
+          username: 'alice',
+          role: 'owner',
+          sessions: [
+            { sessionId: 's1', updatedAt: 1700000000000, running: true, cwd: '/home/alice/proj', title: 'Fix login' },
+          ],
+        },
+        { username: 'bob', role: 'user', sessions: [] },
+      ],
+    }),
+  }
+}
+
+describe('sessions by user (按用户查看会话)', () => {
+  const mountedCleanups: Array<() => void> = []
+
+  afterEach(() => {
+    while (mountedCleanups.length > 0) mountedCleanups.pop()!()
+  })
+
+  async function settle(): Promise<void> {
+    // A macrotask boundary drains every pending fetch -> json -> setState chain,
+    // including the four admin probes the panel mounts alongside this block.
+    for (let i = 0; i < 3; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  function clickByData(tree: unknown, attribute: string, value: string): void {
+    const element = collect(tree, candidate => {
+      const props = candidate.props as Record<string, unknown> | null | undefined
+      return props?.[attribute] === value
+    })[0]
+    expect(element).toBeDefined()
+    ;(element!.props.onClick as (event: unknown) => void)({})
+  }
+
+  async function mountAdminSessions(
+    sessionsResponse: unknown,
+    options: { uiWorkspace?: { openSession: (input: { sessionId: string }) => unknown } } = {},
+  ) {
+    const harness = makeCtx(options)
+    const hooks = makeHookRequire()
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockImplementation(async (url: unknown) => {
+      const path = String(url)
+      if (path === '/api/auth/me') return { ok: true, json: async () => ({ username: 'root', isAdmin: true }) }
+      if (path === '/api/auth/admin/users') {
+        return textResponse({
+          ok: true,
+          users: [
+            { username: 'alice', isAdmin: false, disabled: false, onlineSessions: 0, lastLoginAt: null },
+            { username: 'bob', isAdmin: false, disabled: false, onlineSessions: 0, lastLoginAt: null },
+          ],
+        })
+      }
+      if (path === '/api/auth/admin/hosts') return textResponse({ ok: true, hosts: [] })
+      if (path === '/api/auth/admin/settings/default-workspace') return textResponse({ ok: true, enabled: true })
+      if (path === '/api/auth/admin/settings/remote-web-ui-compat') return textResponse({ ok: true, enabled: true })
+      if (path === '/api/auth/admin/user-sessions') return sessionsResponse
+      throw new Error('unexpected fetch: ' + path)
+    })
+    factory(hooks.require).apply(harness.ctx)
+    await flush()
+    expect(harness.sections).toHaveLength(1)
+
+    // One render pass = one hook invocation order. State persists by index,
+    // and the tree never adds hooks as rows expand, so the order is stable.
+    const render = (): unknown => {
+      hooks.runtime.cursor = 0
+      hooks.runtime.effects = []
+      return deepRender((harness.sections[0]!.render as (p: unknown) => unknown)(undefined))
+    }
+    mountedCleanups.push(() => {
+      for (const cleanup of hooks.runtime.cleanups.splice(0)) cleanup()
+    })
+
+    const first = render()
+    const effects = hooks.runtime.effects
+    hooks.runtime.effects = []
+    for (const effect of effects) {
+      const cleanup = effect()
+      if (typeof cleanup === 'function') hooks.runtime.cleanups.push(cleanup)
+    }
+    await settle()
+    return { harness, render, tree: render(), first }
+  }
+
+  it('pins the endpoint, guarded workspace open, clipboard fallback and both dictionaries', () => {
+    expect(source).toContain("'/api/auth/admin/user-sessions'")
+    expect(source).toContain("typeof workspace.openSession === 'function'")
+    expect(source).toContain('navigator.clipboard')
+    // Every new label must exist in the zh AND en dictionaries.
+    const keys = [
+      'sessions.title', 'sessions.intro', 'sessions.users', 'sessions.count',
+      'sessions.role.owner', 'sessions.role.admin', 'sessions.role.user',
+      'sessions.empty', 'sessions.noSessions', 'sessions.error', 'sessions.running',
+      'sessions.updatedAt', 'sessions.open', 'sessions.copied', 'sessions.copyFailed',
+      'sessions.openFailed',
+    ]
+    for (const key of keys) {
+      expect(source.split(`'${key}'`).length - 1).toBeGreaterThanOrEqual(2)
+    }
+  })
+
+  it('lists users, expands sessions and opens one through ctx.uiWorkspace', async () => {
+    const openSession = vi.fn()
+    const { render, tree } = await mountAdminSessions(okSessionsResponse(), { uiWorkspace: { openSession } })
+    const rows = byClass(tree, 'dshlu-userrow')
+    expect(rows).toHaveLength(2)
+    expect(textOf(rows[0])).toContain('alice')
+    expect(textOf(rows[0])).toContain('sessions.role.owner')
+    expect(textOf(rows[1])).toContain('sessions.role.user')
+    // Sessions stay collapsed until the user row is clicked.
+    expect(byClass(tree, 'dshlu-sessionrow')).toHaveLength(0)
+    clickByData(tree, 'data-user', 'alice')
+    const expanded = render()
+    const sessions = byClass(expanded, 'dshlu-sessionrow')
+    expect(sessions).toHaveLength(1)
+    const text = textOf(sessions[0])
+    expect(text).toContain('Fix login')
+    expect(text).toContain('sessions.running')
+    expect(text).toContain('sessions.updatedAt')
+    expect(text).toContain('proj')
+    clickByData(expanded, 'data-session', 's1')
+    expect(openSession).toHaveBeenCalledWith({ sessionId: 's1' })
+  })
+
+  it('falls back to copying the session id and shows the 已复制 notice', async () => {
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const { render, tree } = await mountAdminSessions(okSessionsResponse())
+    clickByData(tree, 'data-user', 'alice')
+    clickByData(render(), 'data-session', 's1')
+    await settle()
+    expect(writeText).toHaveBeenCalledWith('s1')
+    const notices = byClass(render(), 'dshlu-notice--success')
+    expect(notices).toHaveLength(1)
+    expect(textOf(notices[0])).toContain('sessions.copied')
+    expect(textOf(notices[0])).toContain('s1')
+  })
+
+  it('renders the per-user and zero-user empty states', async () => {
+    const { render, tree } = await mountAdminSessions(okSessionsResponse())
+    clickByData(tree, 'data-user', 'bob')
+    const bobTree = render()
+    const noSessions = byClass(bobTree, 'dshlu-empty').filter(el => textOf(el).includes('sessions.noSessions'))
+    expect(noSessions).toHaveLength(1)
+
+    const empty = await mountAdminSessions({ ok: true, status: 200, json: async () => ({ ok: true, users: [] }) })
+    expect(byClass(empty.tree, 'dshlu-userrow')).toHaveLength(0)
+    const noUsers = byClass(empty.tree, 'dshlu-empty').filter(el => textOf(el).includes('sessions.empty'))
+    expect(noUsers).toHaveLength(1)
+  })
+
+  it('shows a small error notice and no rows on 403 or a parse failure', async () => {
+    const forbidden = await mountAdminSessions({
+      ok: false,
+      status: 403,
+      json: async () => ({ ok: false, error: { code: 'forbidden', message: 'admin only' } }),
+    })
+    const forbiddenNotices = byClass(forbidden.tree, 'dshlu-notice--error')
+      .filter(el => textOf(el).includes('sessions.error'))
+    expect(forbiddenNotices).toHaveLength(1)
+    expect(textOf(forbiddenNotices[0])).toContain('admin only')
+    expect(byClass(forbidden.tree, 'dshlu-userrow')).toHaveLength(0)
+
+    const broken = await mountAdminSessions({ ok: true, status: 200, json: async () => { throw new Error('bad json') } })
+    const brokenNotices = byClass(broken.tree, 'dshlu-notice--error')
+      .filter(el => textOf(el).includes('sessions.error'))
+    expect(brokenNotices).toHaveLength(1)
+    expect(textOf(brokenNotices[0])).toContain('HTTP 200')
+    expect(byClass(broken.tree, 'dshlu-userrow')).toHaveLength(0)
   })
 })

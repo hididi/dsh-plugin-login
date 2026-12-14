@@ -12,6 +12,7 @@ import { MemoryCredentials } from './memory-credentials.ts'
 import { SessionStore } from '../src/state/session.ts'
 import { OwnershipIndex } from '../src/state/ownership.ts'
 import { createApiBridgeAuth, type ApiBridgeAuthDeps } from '../src/seam/api-bridge-auth.ts'
+import { visibilityOf, type Role } from '../src/policy/visibility.ts'
 import * as DshLogin from '../src/index.ts'
 
 /**
@@ -293,7 +294,7 @@ describe('createApiBridgeAuth (unit)', () => {
       expect(body.error?.code).toBe('invalid-arguments')
     })
 
-    it('admits an admin binary POST even into a session the sidecar does not know', async () => {
+    it('admits an admin binary POST into an unknown session when no visibility resolver is wired (legacy)', async () => {
       const store = new SessionStore(3600)
       const { token } = store.create('root', true)
       const wall = rawWall(store)
@@ -395,7 +396,7 @@ describe('createApiBridgeAuth (unit)', () => {
     expect(res.status).toBe(403)
   })
 
-  it('lets an admin POST reach a non-whitelisted endpoint (no enforcement for admins)', async () => {
+  it('lets an admin POST reach a non-whitelisted endpoint when no visibility resolver is wired (legacy)', async () => {
     const store = new SessionStore(3600)
     const { token } = store.create('root', true)
     const wall = createApiBridgeAuth(unitDeps(store))
@@ -483,7 +484,7 @@ describe('createApiBridgeAuth (unit)', () => {
     expect(res.chunks.join('')).toBe(rawBody)
   })
 
-  it('records admin-created sessions too (record-only observation, no filtering)', async () => {
+  it('records (non-owner-)admin-created sessions too in legacy mode (record-only, no filtering)', async () => {
     const store = new SessionStore(3600)
     const ownership = new OwnershipIndex(join(mkdtempSync(join(tmpdir(), 'dsh-tee-')), 'ownership.json'))
     const { token } = store.create('root', true)
@@ -532,6 +533,193 @@ describe('createApiBridgeAuth (unit)', () => {
     )
     expect(result).toBe('inner')
     expect(res.status).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Three-tier visibility at the bridge wall: the owner keeps the historical
+// admin path, an ordinary admin keeps the full method surface but its list
+// responses and raw routes are narrowed to its visible owners (itself +
+// ordinary users), and an ordinary user keeps its own-only behavior.
+// ---------------------------------------------------------------------------
+
+describe('three-tier visibility (bridge wall)', () => {
+  const tierRoles = new Map<string, Role>([
+    ['owner', 'owner'],
+    ['admin-a', 'admin'],
+    ['admin-b', 'admin'],
+    ['alice', 'user'],
+    ['bob', 'user'],
+  ])
+
+  const visibilityFor = (username: string, isAdmin: boolean) =>
+    visibilityOf({ username, role: isAdmin ? (tierRoles.get(username) ?? 'user') : 'user' }, tierRoles)
+
+  const tierOwnership = (): OwnershipIndex =>
+    new OwnershipIndex(join(mkdtempSync(join(tmpdir(), 'dsh-tier-')), 'ownership.json'))
+
+  const post = (token: string, url: string, body = '{}'): FakeRequest =>
+    fakeRequest(`dsh_session=${token}`, { method: 'POST', url, body })
+
+  it('filters a non-owner admin’s session.list down to its visible owners', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-owner', 'owner')
+    ownership.record('s-admin-a', 'admin-a')
+    ownership.record('s-admin-b', 'admin-b')
+    ownership.record('s-alice', 'alice')
+    const { token } = store.create('admin-a', true)
+    const asked: string[][] = []
+    const wall = createApiBridgeAuth(unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      visibleOwnedProvider: async (owners) => {
+        asked.push([...owners].sort())
+        return new Set(['s-admin-a', 's-alice'])
+      },
+    }))
+    const res = fakeTeeResponse()
+
+    await wall(post(token, '/api/session.list'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({ items: [
+        { sessionId: 's-owner' },
+        { sessionId: 's-admin-b' },
+        { sessionId: 's-admin-a' },
+        { sessionId: 's-alice' },
+      ] }))
+      return 'bridged'
+    })
+
+    expect(JSON.parse(res.chunks.join(''))).toEqual({ items: [{ sessionId: 's-admin-a' }, { sessionId: 's-alice' }] })
+    expect(asked).toEqual([['admin-a', 'alice', 'bob']])
+  })
+
+  it('leaves the owner’s list responses unfiltered (today’s admin path)', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-admin-b', 'admin-b')
+    const { token } = store.create('owner', true)
+    let providerCalls = 0
+    const wall = createApiBridgeAuth(unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      visibleOwnedProvider: async () => { providerCalls += 1; return new Set() },
+    }))
+    const res = fakeTeeResponse()
+
+    await wall(post(token, '/api/session.list'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({ items: [{ sessionId: 's-admin-b' }, { sessionId: 's-alice' }] }))
+      return 'bridged'
+    })
+
+    expect(JSON.parse(res.chunks.join(''))).toEqual({ items: [{ sessionId: 's-admin-b' }, { sessionId: 's-alice' }] })
+    expect(providerCalls).toBe(0)
+  })
+
+  it('keeps full method access for a non-owner admin (no USER_ALLOWED gate)', async () => {
+    const store = new SessionStore(3600)
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { visibility: visibilityFor }))
+    const res = fakeResponse()
+    let innerRan = false
+
+    await wall(post(token, '/api/credentials.list'), res as never, async () => { innerRan = true })
+
+    expect(innerRan, 'an admin may call admin-only methods').toBe(true)
+    expect(res.status).toBeUndefined()
+  })
+
+  it('checks a non-owner admin’s raw routes against the visible scope, not username equality', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-admin-b', 'admin-b')
+    ownership.record('s-alice', 'alice')
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const upload = (sessionId: string): string => `/api/session/uploadFileBinary?sessionId=${sessionId}&name=x.bin`
+
+    const denied = fakeResponse()
+    let reached = false
+    await wall(post(token, upload('s-admin-b')), denied as never, async () => { reached = true })
+    expect(reached, 'another admin’s session must never be reachable').toBe(false)
+    expect(denied.status).toBe(403)
+
+    const unknown = fakeResponse()
+    await wall(post(token, upload('s-unknown')), unknown as never, async () => 'inner')
+    expect(unknown.status).toBe(403)
+
+    const allowed = fakeResponse()
+    const result = await wall(post(token, upload('s-alice')), allowed as never, async () => 'inner')
+    expect(result).toBe('inner')
+    expect(allowed.status).toBeUndefined()
+  })
+
+  it('records an ordinary admin’s created session under its own username', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const res = fakeTeeResponse()
+
+    await wall(post(token, '/api/session.create'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({ result: { ok: true, value: { sessionId: 's-admin-created' } } }))
+      return 'bridged'
+    })
+
+    expect(ownership.lookup('s-admin-created')).toBe('admin-a')
+  })
+
+  it('falls back to the sidecar closure when the visible probe is unavailable', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-admin-a', 'admin-a')
+    ownership.record('s-alice', 'alice')
+    ownership.record('s-admin-b', 'admin-b')
+    const { token } = store.create('admin-a', true)
+    const wall = createApiBridgeAuth(unitDeps(store, { ownership, visibility: visibilityFor }))
+    const res = fakeTeeResponse()
+
+    await wall(post(token, '/api/session.list'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({ items: [
+        { sessionId: 's-admin-a' },
+        { sessionId: 's-admin-b' },
+        { sessionId: 's-alice' },
+      ] }))
+      return 'bridged'
+    })
+
+    expect(JSON.parse(res.chunks.join(''))).toEqual({ items: [{ sessionId: 's-admin-a' }, { sessionId: 's-alice' }] })
+  })
+
+  it('leaves ordinary-user filtering unchanged', async () => {
+    const store = new SessionStore(3600)
+    const ownership = tierOwnership()
+    ownership.record('s-alice', 'alice')
+    ownership.record('s-bob', 'bob')
+    const { token } = store.create('alice', false)
+    const wall = createApiBridgeAuth(unitDeps(store, {
+      ownership,
+      visibility: visibilityFor,
+      ownedProvider: async () => new Set(['s-alice']),
+    }))
+    const res = fakeTeeResponse()
+
+    await wall(post(token, '/api/session.list'), res as never, async () => {
+      res.setHeader('content-type', 'application/json')
+      res.writeHead(200)
+      res.end(JSON.stringify({ items: [{ sessionId: 's-alice' }, { sessionId: 's-bob' }] }))
+      return 'bridged'
+    })
+
+    expect(JSON.parse(res.chunks.join(''))).toEqual({ items: [{ sessionId: 's-alice' }] })
   })
 })
 

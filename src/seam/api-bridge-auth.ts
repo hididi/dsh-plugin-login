@@ -32,8 +32,9 @@
  *    route (see raw-routes.ts) is not a wire method: it carries raw bytes, has
  *    no rpcId, and its upstream handler does not check ownership. A listed
  *    route is admitted only when the resource it names (the `sessionId` query
- *    parameter for `uploadFileBinary`) belongs to the caller; an absent
- *    sessionId or a foreign one is denied before the bytes reach the service.
+ *    parameter for `uploadFileBinary`) is in the caller's visible scope; an
+ *    absent sessionId or a foreign one is denied before the bytes reach the
+ *    service.
  *    Denials are identifiable JSON (`code: 'forbidden'` / `'invalid-arguments'`)
  *    rather than the plain `text/plain` 403, because the raw client only parses
  *    bodies and a text body cannot carry an error the GUI could show.
@@ -44,11 +45,14 @@
  *    observed (write/end tee) and the created id recorded into the ownership
  *    sidecar; `session.list` / `session.search` / `workspace.list` responses
  *    are narrowed to the caller's owned sessions (see bridge-list-filter.ts).
- *    Admin requests are never restricted, but an admin POST to a record
- *    endpoint is still observed record-only (no filtering): the sidecar then
- *    knows admin-created sessions/workspaces too, which is what lets the
- *    deployment-side remote guard (see glue.ts) resolve an admin session
- *    instead of failing closed on it.
+ *    The owner's requests are never filtered, and an owner/admin POST to a
+ *    record endpoint is still observed record-only: the sidecar then knows
+ *    owner-created sessions/workspaces too, which is what lets the
+ *    deployment-side remote guard (see glue.ts) resolve an owner session
+ *    instead of failing closed on it. An ordinary admin (not the owner) keeps
+ *    the full method surface but its list responses are narrowed to the
+ *    accounts it may see (itself + ordinary users); another admin's sessions
+ *    are never returned.
  *
  * Deliberately NOT covered (unchanged boundaries):
  * - The connection row's own fence still runs first upstream (Host/Origin
@@ -79,7 +83,9 @@ import {
   filterSessionItemsValue,
   filterWorkspaceListValue,
   recordOwnershipFromResponse,
+  visibleSessionClosure,
 } from '../policy/bridge-list-filter.ts'
+import type { Visibility } from '../policy/visibility.ts'
 
 /** The `connection/request` waterfall listener shape (DSH ≥ 0.1.6-alpha.2). */
 export type ApiBridgeAuthListener = (
@@ -90,6 +96,9 @@ export type ApiBridgeAuthListener = (
 
 /** How the wall obtains the caller's owned-session set (see probeOwnedSessionIds). */
 export type OwnedSetProvider = (username: string) => Promise<ReadonlySet<string>>
+
+/** How the wall filters an admin's list responses to the accounts it may see. */
+export type VisibleOwnedProvider = (owners: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>
 
 /** The default-workspace provisioner seam (only `ensure` is used). */
 export interface BridgeProvisioner {
@@ -108,6 +117,17 @@ export interface ApiBridgeAuthDeps {
   quietDenials: boolean
   /** Lazily resolves the caller's owned-session set for response filtering. */
   ownedProvider?: OwnedSetProvider
+  /**
+   * Synchronous visibility resolver built on the role index. Absent keeps the
+   * historical behavior — an `isAdmin` session bypasses isolation entirely.
+   */
+  visibility?: (username: string, isAdmin: boolean) => Visibility
+  /**
+   * Resolves the sessions owned by a visible-owner set for a non-owner admin's
+   * list responses. Returning undefined (or throwing) degrades to the
+   * sidecar's direct entries for those owners — never to an unfiltered list.
+   */
+  visibleOwnedProvider?: VisibleOwnedProvider
   /** Fired (best-effort) on a non-admin user's first admitted request. */
   provisioner?: BridgeProvisioner
   /**
@@ -203,6 +223,64 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     response.end(body)
   }
 
+  /**
+   * Non-owner admin: full method access (admins are admins), but the raw-route
+   * ownership check and list-response filtering use the admin's visible-owner
+   * scope instead of username equality. The scope can only ever be the
+   * admin's own account plus ordinary users, so another admin's session is
+   * hidden even though the method gate is skipped.
+   */
+  const admitRestrictedAdmin = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+    next: () => Promise<void>,
+    user: { username: string; isAdmin: boolean },
+    scope: Visibility,
+  ): Promise<void> => {
+    // Raw (non-RPC) routes first: their upstream handler accepts any sessionId,
+    // so visibility is enforced here.
+    const raw = matchRawRoute(request.url, request.method)
+    if (raw !== undefined) {
+      if (raw.sessionId === undefined) {
+        denyRaw(response, 400, 'invalid-arguments', 'sessionId is required')
+        return
+      }
+      if (!scope.sees(deps.ownership.lookup(raw.sessionId))) {
+        denyRaw(response, 403, 'forbidden', 'session not visible to this user')
+        return
+      }
+      return next()
+    }
+
+    // The native gateway binds this result to the event stream's connection peer.
+    if (request.url?.split('?', 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next()
+
+    const endpoint = endpointFromUrl(request.url)
+    if (endpoint === undefined) return next()
+    if (RECORD_METHODS.has(endpoint)) {
+      // A created resource is still the admin's own: record it under the
+      // caller's username so the sidecar (and the composed Remote guard) can
+      // resolve it later.
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: undefined,
+      })
+      return next()
+    }
+    if (FILTER_METHODS.has(endpoint)) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: await resolveVisibleOwned(deps, scope),
+      })
+      return next()
+    }
+    return next()
+  }
+
   return async (request, response, next) => {
     const token = extractSessionToken(request.headers.cookie)
     const session = token === undefined ? undefined : store_verify(deps, token)
@@ -219,21 +297,28 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     // to upstream.
     if (request.method !== 'POST') return next()
 
-    // Admins are never restricted, but their created resources are still
-    // recorded (record-only observation, no filtering) so the ownership
-    // sidecar knows admin-created sessions/workspaces — that is what lets
-    // the deployment-side remote guard resolve an admin session.
+    // The owner (and every admin in a host without a role index) is never
+    // restricted, but their created resources are still recorded (record-only
+    // observation, no filtering) so the ownership sidecar knows
+    // admin-created sessions/workspaces — that is what lets the
+    // deployment-side remote guard resolve an admin session. An ordinary
+    // admin keeps the full method surface but is narrowed to its visible
+    // owners (itself + ordinary users), never another admin's sessions.
+    const scope = deps.visibility?.(user.username, user.isAdmin)
     if (user.isAdmin) {
-      const adminEndpoint = endpointFromUrl(request.url)
-      if (adminEndpoint !== undefined && RECORD_METHODS.has(adminEndpoint)) {
-        attachResponseTee(response, {
-          endpoint: adminEndpoint,
-          username: user.username,
-          ownership: deps.ownership,
-          owned: undefined,
-        })
+      if (scope === undefined || scope.all) {
+        const adminEndpoint = endpointFromUrl(request.url)
+        if (adminEndpoint !== undefined && RECORD_METHODS.has(adminEndpoint)) {
+          attachResponseTee(response, {
+            endpoint: adminEndpoint,
+            username: user.username,
+            ownership: deps.ownership,
+            owned: undefined,
+          })
+        }
+        return next()
       }
-      return next()
+      return admitRestrictedAdmin(request, response, next, user, scope)
     }
 
     if (deps.provisioner !== undefined) {
@@ -304,6 +389,24 @@ async function resolveOwned(deps: ApiBridgeAuthDeps, username: string): Promise<
   } catch {
     return undefined
   }
+}
+
+/**
+ * Resolve an admin's visible-session set for list-response filtering. The
+ * provider is preferred (it probes the live gateway for lineage); when it is
+ * absent, fails, or reports an unusable shape, the sidecar's direct entries
+ * for the visible owners answer instead. It never returns undefined, so an
+ * admin's list is always narrowed — a failed probe hides sessions, it does
+ * not reveal another admin's.
+ */
+async function resolveVisibleOwned(deps: ApiBridgeAuthDeps, scope: Visibility): Promise<ReadonlySet<string>> {
+  if (deps.visibleOwnedProvider !== undefined) {
+    try {
+      const owned = await deps.visibleOwnedProvider(scope.owners)
+      if (owned !== undefined) return owned
+    } catch { /* fall through to the sidecar-backed closure */ }
+  }
+  return visibleSessionClosure(scope.owners, [], deps.ownership)
 }
 
 /**

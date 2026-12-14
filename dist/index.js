@@ -247,6 +247,121 @@ var UserStore = class {
   }
 };
 
+// src/policy/visibility.ts
+var ALL_VISIBLE = {
+  all: true,
+  owners: /* @__PURE__ */ new Set(),
+  sees: () => true
+};
+function deriveRoles(records) {
+  const roles = /* @__PURE__ */ new Map();
+  let owner;
+  for (const record of records) {
+    if (record.isAdmin !== true) {
+      roles.set(record.username, "user");
+      continue;
+    }
+    if (owner === void 0 || record.createdAt < owner.createdAt || record.createdAt === owner.createdAt && record.username < owner.username) {
+      owner = record;
+    }
+    roles.set(record.username, "admin");
+  }
+  if (owner !== void 0) roles.set(owner.username, "owner");
+  return roles;
+}
+function visibilityOf(viewer, roles) {
+  if (viewer.role === "owner") return ALL_VISIBLE;
+  const owners = /* @__PURE__ */ new Set([viewer.username]);
+  if (viewer.role === "admin") {
+    for (const [username, role] of roles) {
+      if (role === "user") owners.add(username);
+    }
+  }
+  return {
+    all: false,
+    owners,
+    sees: (owner) => owner !== void 0 && owners.has(owner)
+  };
+}
+
+// src/state/roles.ts
+function normalize(records) {
+  const normalized = [];
+  for (const record of records) {
+    if (typeof record !== "object" || record === null) continue;
+    if (typeof record.username !== "string" || record.username === "") continue;
+    const createdAt = Number.isFinite(record.createdAt) ? record.createdAt : Number.POSITIVE_INFINITY;
+    normalized.push({ ...record, createdAt });
+  }
+  return normalized;
+}
+function snapshotOf(records) {
+  const roles = deriveRoles(records);
+  let owner;
+  for (const [username, role] of roles) {
+    if (role === "owner") {
+      owner = username;
+      break;
+    }
+  }
+  return { roles, owner, refreshedAt: Date.now() };
+}
+var RoleIndex = class {
+  constructor(users) {
+    this.users = users;
+  }
+  users;
+  current = { roles: /* @__PURE__ */ new Map(), owner: void 0, refreshedAt: 0 };
+  /**
+   * Re-read the user records and replace the snapshot. Never throws: a failed
+   * read keeps the previous snapshot (fail closed for newly seen accounts,
+   * which stay `user` until a later refresh succeeds).
+   */
+  async refresh() {
+    let records;
+    try {
+      records = await this.users.list();
+    } catch {
+      return;
+    }
+    this.current = snapshotOf(normalize(records));
+  }
+  /**
+   * Resolve one account's tier from the current snapshot.
+   * @param username - the account to look up.
+   * @param isAdmin - the live session's admin bit, when the caller has one.
+   *   `false` demotes a stale admin/owner; it can never promote.
+   * @returns the tier; unknown accounts and empty names are `user`.
+   */
+  roleOf(username, isAdmin) {
+    if (username === "") return "user";
+    if (isAdmin === false) return "user";
+    return this.current.roles.get(username) ?? "user";
+  }
+  /**
+   * The viewer record a seam resolves before deciding.
+   * @param username - the authenticated account.
+   * @param isAdmin - the live session's admin bit.
+   * @returns the viewer with its derived tier.
+   */
+  viewerOf(username, isAdmin) {
+    return { username, role: this.roleOf(username, isAdmin) };
+  }
+  /**
+   * The scope a seam filters with.
+   * @param username - the authenticated account.
+   * @param isAdmin - the live session's admin bit.
+   * @returns the visible-owners scope for that viewer.
+   */
+  visibilityOf(username, isAdmin) {
+    return visibilityOf(this.viewerOf(username, isAdmin), this.current.roles);
+  }
+  /** The current snapshot (replaced, never mutated, by `refresh`). */
+  snapshot() {
+    return this.current;
+  }
+};
+
 // src/state/ownership.ts
 import { mkdir as mkdir2, writeFile as writeFile2 } from "node:fs/promises";
 import { readFileSync as readFileSync2 } from "node:fs";
@@ -559,7 +674,7 @@ import { dirname as dirname5 } from "node:path";
 
 // src/lib/serve-static.ts
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize, resolve, sep } from "node:path";
+import { extname, join, normalize as normalize2, resolve, sep } from "node:path";
 var HTML_MIME = "text/html; charset=utf-8";
 var MIME = {
   ".html": HTML_MIME,
@@ -582,7 +697,7 @@ var STATIC_MISS_CODES = /* @__PURE__ */ new Set([
   "ENOTDIR"
 ]);
 async function serveStatic(pathname, res, distRoot, distIndex, authorizeIndex, renderIndex) {
-  const target = resolve(normalize(join(distRoot, pathname)));
+  const target = resolve(normalize2(join(distRoot, pathname)));
   if (target !== distRoot && !target.startsWith(distRoot + sep)) {
     res.writeHead(403);
     res.end();
@@ -1634,22 +1749,19 @@ function createRemoteIsolation(options) {
 }
 
 // src/policy/bridge-list-filter.ts
-function extractSessionItems(value) {
+function extractSessionRecords(value) {
   const items = envelopeValue(value);
   if (items === void 0) return void 0;
   const record = items;
   if (!Array.isArray(record.items)) return void 0;
-  const headers = [];
+  const records = [];
   for (const item of record.items) {
     if (typeof item !== "object" || item === null) return void 0;
     const sessionId = item.sessionId;
     if (typeof sessionId !== "string" || sessionId === "") return void 0;
-    const parentSessionId = item.parentSessionId;
-    headers.push(
-      typeof parentSessionId === "string" && parentSessionId !== "" ? { sessionId, parentSessionId } : { sessionId }
-    );
+    records.push(item);
   }
-  return headers;
+  return records;
 }
 function envelopeValue(value) {
   if (typeof value !== "object" || value === null) return void 0;
@@ -1658,10 +1770,13 @@ function envelopeValue(value) {
   const record = result;
   return record.ok === true ? record.value : void 0;
 }
-function ownedSessionClosure(username, items, ownership) {
-  const owned = /* @__PURE__ */ new Set();
+function visibleSessionClosure(owners, items, ownership) {
+  const visible = /* @__PURE__ */ new Set();
+  const attributed = /* @__PURE__ */ new Map();
   for (const [sid, owner] of ownership.entries()) {
-    if (owner === username) owned.add(sid);
+    if (!owners.has(owner)) continue;
+    visible.add(sid);
+    attributed.set(sid, owner);
   }
   const byParent = /* @__PURE__ */ new Map();
   for (const item of items) {
@@ -1673,29 +1788,45 @@ function ownedSessionClosure(username, items, ownership) {
   let grew = true;
   while (grew) {
     grew = false;
-    for (const sid of [...owned]) {
+    for (const sid of [...visible]) {
+      const owner = attributed.get(sid);
+      if (owner === void 0) continue;
       for (const child of byParent.get(sid) ?? []) {
-        if (!owned.has(child)) {
-          owned.add(child);
-          ownership.record(child, username);
-          grew = true;
-        }
+        if (visible.has(child)) continue;
+        visible.add(child);
+        attributed.set(child, owner);
+        ownership.record(child, owner);
+        grew = true;
       }
     }
   }
-  return owned;
+  return visible;
+}
+async function probeSessionItems(gateway) {
+  if (gateway === void 0) return { records: [], headers: [], complete: false };
+  try {
+    const value = await gateway.invoke({ namespace: "session", method: "list", args: {} });
+    const records = extractSessionRecords(value);
+    if (records === void 0) return { records: [], headers: [], complete: false };
+    const headers = [];
+    for (const record of records) {
+      const sessionId = record.sessionId;
+      const parentSessionId = record.parentSessionId;
+      headers.push(
+        typeof parentSessionId === "string" && parentSessionId !== "" ? { sessionId, parentSessionId } : { sessionId }
+      );
+    }
+    return { records, headers, complete: true };
+  } catch {
+    return { records: [], headers: [], complete: false };
+  }
+}
+async function probeVisibleSessionIds(owners, ownership, gateway) {
+  const snapshot = await probeSessionItems(gateway);
+  return visibleSessionClosure(owners, snapshot.headers, ownership);
 }
 async function probeOwnedSessionIds(username, ownership, gateway) {
-  let items = [];
-  if (gateway !== void 0) {
-    try {
-      const value = await gateway.invoke({ namespace: "session", method: "list", args: {} });
-      const extracted = extractSessionItems(value);
-      if (extracted !== void 0) items = extracted;
-    } catch {
-    }
-  }
-  return ownedSessionClosure(username, items, ownership);
+  return probeVisibleSessionIds(/* @__PURE__ */ new Set([username]), ownership, gateway);
 }
 function filterSessionItemsValue(value, owned) {
   if (typeof value !== "object" || value === null) return void 0;
@@ -1777,7 +1908,16 @@ function peerUser(peer) {
   if (typeof user !== "object" || user === null) return void 0;
   const username = user.username;
   if (typeof username !== "string" || username === "") return void 0;
-  return { username, isAdmin: user.isAdmin === true };
+  const role = user.role;
+  const taggedUser = { username, isAdmin: user.isAdmin === true };
+  if (role === "owner" || role === "admin" || role === "user") taggedUser.role = role;
+  return taggedUser;
+}
+function withRole(user, deps) {
+  if (user.role !== void 0) return user;
+  const scope = deps.visibility?.(user);
+  if (scope === void 0) return user;
+  return { ...user, role: scope.all ? "owner" : user.isAdmin ? "admin" : "user" };
 }
 function installAdmitShadow(connection, deps, warn) {
   const target = connection;
@@ -1799,7 +1939,8 @@ function installAdmitShadow(connection, deps, warn) {
     if (token !== void 0) {
       const session = deps.store.verify(token);
       if (session !== void 0) {
-        return { ...admission, peer: wrapTagged(admission.peer, { username: session.user, isAdmin: session.isAdmin }, token, wrappers) };
+        const user = withRole({ username: session.user, isAdmin: session.isAdmin }, deps);
+        return { ...admission, peer: wrapTagged(admission.peer, user, token, wrappers) };
       }
     }
     return isBrowser ? { rejection: 401 } : admission;
@@ -1894,23 +2035,30 @@ function shadowStream(target, deps, warn) {
 function dispatchVerdict(endpoint, payload, peer, deps, warnedUnknown, warn) {
   const user = peerUser(peer);
   if (user === void 0) return "pass";
-  if (user.isAdmin) return "pass";
+  const scope = deps.visibility?.(user);
+  const role = scope !== void 0 ? scope.all ? "owner" : user.isAdmin ? "admin" : "user" : user.role ?? (user.isAdmin ? "admin" : "user");
+  if (role === "owner") return "pass";
+  if (role === "admin" && scope === void 0) return "pass";
   if (typeof endpoint !== "string" || endpoint === "") return "pass";
   if (endpoint === REMOTE_EVENT_STREAM_ENDPOINT || endpoint === REMOTE_EVENT_RESULT_ENDPOINT) return "pass";
   const parts = endpoint.split("/");
   if (parts.length !== 2) return "pass";
   const dotted = `${parts[0]}.${parts[1]}`;
-  const classification = classifyWireMethod(dotted);
-  if (classification !== "user") {
-    if (classification === "unknown" && !warnedUnknown.has(dotted)) {
-      warnedUnknown.add(dotted);
-      warn(`dsh-login: stream guard denied unknown wire method '${dotted}' \u2014 upstream may have renamed it; refresh src/api-filter.ts`);
+  if (role !== "admin") {
+    const classification = classifyWireMethod(dotted);
+    if (classification !== "user") {
+      if (classification === "unknown" && !warnedUnknown.has(dotted)) {
+        warnedUnknown.add(dotted);
+        warn(`dsh-login: stream guard denied unknown wire method '${dotted}' \u2014 upstream may have renamed it; refresh src/api-filter.ts`);
+      }
+      return "deny";
     }
-    return "deny";
   }
   const args = readDispatchArgs(payload);
   for (const id of guardedIds(args)) {
-    if (deps.ownership.lookup(id) !== user.username) return "deny";
+    const owner = deps.ownership.lookup(id);
+    const visible = scope !== void 0 ? scope.sees(owner) : owner === user.username;
+    if (!visible) return "deny";
   }
   return "pass";
 }
@@ -1929,15 +2077,34 @@ function guardedIds(args) {
 }
 function wrapFollowSource(source, peer, deps, warn) {
   const user = peerUser(peer);
-  if (user === void 0 || user.isAdmin) return source;
+  if (user === void 0) return source;
+  const scope = deps.visibility?.(user);
+  if (scope === void 0) {
+    if (user.isAdmin || user.role === "owner") return source;
+    return narrowFollowSource(source, deps, user, /* @__PURE__ */ new Set([user.username]), warn);
+  }
+  if (scope.all) return source;
+  return narrowFollowSource(source, deps, user, scope.owners, warn);
+}
+function narrowFollowSource(source, deps, user, owners, warn) {
   if (typeof source !== "object" || source === null) return source;
   if (typeof source[Symbol.asyncIterator] !== "function") {
     warn("dsh-login: workspace.follow guard skipped \u2014 upstream stream handle is not async-iterable");
     return source;
   }
-  return filterWorkspaceFollowFrames(source, deps, user);
+  return filterWorkspaceFollowFrames(source, deps, user, owners);
 }
-async function* filterWorkspaceFollowFrames(source, deps, user) {
+async function resolveVisibleOwned(deps, owners) {
+  if (deps.visibleOwnedProvider !== void 0) {
+    try {
+      const owned = await deps.visibleOwnedProvider(owners);
+      if (owned !== void 0) return owned;
+    } catch {
+    }
+  }
+  return probeVisibleSessionIds(owners, deps.ownership, deps.sessionSource());
+}
+async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = /* @__PURE__ */ new Set([user.username])) {
   const model = /* @__PURE__ */ new Map();
   const delivered = /* @__PURE__ */ new Set();
   let order = [];
@@ -1947,7 +2114,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user) {
   const ownsWorkspace = (item, owned) => {
     const workspaceId = item.workspaceId;
     if (typeof workspaceId !== "string" || workspaceId === "") return false;
-    if (deps.ownership.lookup(workspaceId) === user.username) return true;
+    const workspaceOwner = deps.ownership.lookup(workspaceId);
+    if (workspaceOwner !== void 0 && visibleOwners.has(workspaceOwner)) return true;
     for (const sessionId of stringList(item.sessionIds)) {
       if (owned.has(sessionId)) return true;
     }
@@ -1980,7 +2148,7 @@ async function* filterWorkspaceFollowFrames(source, deps, user) {
   for await (const raw of source) {
     if (typeof raw !== "object" || raw === null) continue;
     const frame = raw;
-    const owned = await probeOwnedSessionIds(user.username, deps.ownership, deps.sessionSource());
+    const owned = await resolveVisibleOwned(deps, visibleOwners);
     switch (frame.type) {
       case "baseline":
       case "replace": {
@@ -2090,9 +2258,14 @@ function sessionFromHeaders(headers, store) {
   if (session === void 0) return void 0;
   return { token, user: { username: session.user, isAdmin: session.isAdmin } };
 }
-function createWebIdentity(ctx, store) {
+function createWebIdentity(ctx, store, options = {}) {
   const peers = /* @__PURE__ */ new Map();
   const connection = () => ctx.get("connection");
+  function withTier(user) {
+    if (user.role !== void 0 || options.roleOf === void 0) return user;
+    const role = options.roleOf(user.username, user.isAdmin);
+    return role === void 0 ? user : { ...user, role };
+  }
   function peerForSession(token, user) {
     const existing = peers.get(token);
     if (existing !== void 0) return existing;
@@ -2108,7 +2281,7 @@ function createWebIdentity(ctx, store) {
       }
     }
     const peer = service.createPeer({ principal: { kind: "owner" } });
-    tagPeer(peer, user);
+    tagPeer(peer, withTier(user));
     peers.set(token, peer);
     return peer;
   }
@@ -2199,6 +2372,42 @@ function createApiBridgeAuth(deps) {
     });
     response.end(body);
   };
+  const admitRestrictedAdmin = async (request, response, next, user, scope) => {
+    const raw = matchRawRoute(request.url, request.method);
+    if (raw !== void 0) {
+      if (raw.sessionId === void 0) {
+        denyRaw(response, 400, "invalid-arguments", "sessionId is required");
+        return;
+      }
+      if (!scope.sees(deps.ownership.lookup(raw.sessionId))) {
+        denyRaw(response, 403, "forbidden", "session not visible to this user");
+        return;
+      }
+      return next();
+    }
+    if (request.url?.split("?", 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next();
+    const endpoint = endpointFromUrl(request.url);
+    if (endpoint === void 0) return next();
+    if (RECORD_METHODS.has(endpoint)) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: void 0
+      });
+      return next();
+    }
+    if (FILTER_METHODS.has(endpoint)) {
+      attachResponseTee(response, {
+        endpoint,
+        username: user.username,
+        ownership: deps.ownership,
+        owned: await resolveVisibleOwned2(deps, scope)
+      });
+      return next();
+    }
+    return next();
+  };
   return async (request, response, next) => {
     const token = extractSessionToken(request.headers.cookie);
     const session = token === void 0 ? void 0 : store_verify(deps, token);
@@ -2210,17 +2419,21 @@ function createApiBridgeAuth(deps) {
     deps.store.cleanup();
     const user = { username: session.user, isAdmin: session.isAdmin };
     if (request.method !== "POST") return next();
+    const scope = deps.visibility?.(user.username, user.isAdmin);
     if (user.isAdmin) {
-      const adminEndpoint = endpointFromUrl(request.url);
-      if (adminEndpoint !== void 0 && RECORD_METHODS.has(adminEndpoint)) {
-        attachResponseTee(response, {
-          endpoint: adminEndpoint,
-          username: user.username,
-          ownership: deps.ownership,
-          owned: void 0
-        });
+      if (scope === void 0 || scope.all) {
+        const adminEndpoint = endpointFromUrl(request.url);
+        if (adminEndpoint !== void 0 && RECORD_METHODS.has(adminEndpoint)) {
+          attachResponseTee(response, {
+            endpoint: adminEndpoint,
+            username: user.username,
+            ownership: deps.ownership,
+            owned: void 0
+          });
+        }
+        return next();
       }
-      return next();
+      return admitRestrictedAdmin(request, response, next, user, scope);
     }
     if (deps.provisioner !== void 0) {
       void deps.provisioner.ensure(user).catch(() => {
@@ -2277,6 +2490,16 @@ async function resolveOwned(deps, username) {
   } catch {
     return void 0;
   }
+}
+async function resolveVisibleOwned2(deps, scope) {
+  if (deps.visibleOwnedProvider !== void 0) {
+    try {
+      const owned = await deps.visibleOwnedProvider(scope.owners);
+      if (owned !== void 0) return owned;
+    } catch {
+    }
+  }
+  return visibleSessionClosure(scope.owners, [], deps.ownership);
 }
 async function readRequestRpcId(request) {
   try {
@@ -2567,6 +2790,12 @@ function resolveDshHome() {
 function isCrossSiteRequest(req) {
   return req.headers["sec-fetch-site"] === "cross-site";
 }
+async function notifyAccountsChanged(deps) {
+  try {
+    await deps.onAccountsChanged?.();
+  } catch {
+  }
+}
 async function parseCredentials(req) {
   let body;
   try {
@@ -2605,6 +2834,7 @@ function createLoginHandler(deps) {
     }
     await deps.users.touchLastLogin(record.username).catch(() => {
     });
+    await notifyAccountsChanged(deps);
     const session = deps.store.create(record.username, record.isAdmin);
     if (deps.autoTrust === true && deps.hosts !== void 0) learnRequestHost(req, deps.hosts);
     res.setHeader("Set-Cookie", buildCookieHeader(session.token, deps.sessionTtl));
@@ -2654,6 +2884,7 @@ function createSetupHandler(deps) {
     }
     await deps.users.touchLastLogin(record.username).catch(() => {
     });
+    await notifyAccountsChanged(deps);
     const session = deps.store.create(record.username, record.isAdmin);
     if (deps.autoTrust === true && deps.hosts !== void 0) learnRequestHost(req, deps.hosts);
     res.setHeader("Set-Cookie", buildCookieHeader(session.token, deps.sessionTtl));
@@ -2679,6 +2910,12 @@ async function readJsonObject(req) {
     return parsed;
   } catch {
     return null;
+  }
+}
+async function notifyAccountsChanged2(deps) {
+  try {
+    await deps.onAccountsChanged?.();
+  } catch {
   }
 }
 function requireAdmin(deps, req, res) {
@@ -2742,6 +2979,7 @@ function createAdminRoutes(deps) {
     } catch {
       return sendJson(res, 400, { error: "bad request" });
     }
+    await notifyAccountsChanged2(deps);
     return sendJson(res, 201, { ok: true });
   } };
   const userPassword = { kind: "exact", path: "/api/auth/admin/users/password", handler: async (req, res) => {
@@ -2759,6 +2997,7 @@ function createAdminRoutes(deps) {
       if (message.includes("unknown user")) return sendJson(res, 404, { error: "unknown user" });
       return sendJson(res, 400, { error: "bad request" });
     }
+    await notifyAccountsChanged2(deps);
     deps.store.revokeAllFor(username);
     return sendJson(res, 200, { ok: true });
   } };
@@ -2774,6 +3013,7 @@ function createAdminRoutes(deps) {
       return sendJson(res, 409, { error: "cannot remove the last admin" });
     }
     await deps.users.remove(target);
+    await notifyAccountsChanged2(deps);
     deps.store.revokeAllFor(target);
     return sendJson(res, 200, { ok: true });
   } };
@@ -2818,8 +3058,62 @@ function createAdminRoutes(deps) {
       return sendJson(res, 409, { error: "cannot disable the last enabled admin" });
     }
     await deps.users.setDisabled(target, body.disabled);
+    await notifyAccountsChanged2(deps);
     if (body.disabled) deps.store.revokeAllFor(target);
     return sendJson(res, 200, { ok: true });
+  } };
+  const userSessionsRoute = { kind: "exact", path: "/api/auth/admin/user-sessions", handler: async (req, res) => {
+    const session = requireAdmin(deps, req, res);
+    if (session === void 0) return;
+    if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" });
+    const roles = deps.roles;
+    if (roles !== void 0) await roles.refresh();
+    let records;
+    try {
+      records = await deps.users.list();
+    } catch {
+      return sendJson(res, 500, { error: "users unavailable" });
+    }
+    const scope = roles === void 0 ? ALL_VISIBLE : roles.visibilityOf(session.user, session.isAdmin);
+    const visibleOwners = scope.all ? new Set(records.map((record) => record.username)) : scope.owners;
+    const ownership = deps.ownership;
+    let source;
+    try {
+      source = deps.sessionSource?.();
+    } catch {
+      source = void 0;
+    }
+    const probe = ownership === void 0 ? { records: [], headers: [], complete: false } : await probeSessionItems(source);
+    const visibleSessionIds = ownership === void 0 ? /* @__PURE__ */ new Set() : visibleSessionClosure(visibleOwners, probe.headers, ownership);
+    const sessionsByOwner = /* @__PURE__ */ new Map();
+    if (ownership !== void 0) {
+      for (const item of probe.records) {
+        const sessionId = item.sessionId;
+        if (typeof sessionId !== "string" || sessionId === "") continue;
+        if (!visibleSessionIds.has(sessionId)) continue;
+        const owner = ownership.lookup(sessionId);
+        if (owner === void 0 || !visibleOwners.has(owner)) continue;
+        const entry = {
+          sessionId,
+          updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+          running: item.running === true,
+          cwd: typeof item.cwd === "string" ? item.cwd : ""
+        };
+        if (typeof item.title === "string" && item.title !== "") entry.title = item.title;
+        const list = sessionsByOwner.get(owner);
+        if (list === void 0) sessionsByOwner.set(owner, [entry]);
+        else list.push(entry);
+      }
+    }
+    const users = [];
+    for (const record of records) {
+      if (!scope.all && !scope.sees(record.username)) continue;
+      const role = roles === void 0 ? record.isAdmin ? "admin" : "user" : roles.roleOf(record.username, record.isAdmin);
+      const sessions = sessionsByOwner.get(record.username) ?? [];
+      sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+      users.push({ username: record.username, role, sessions });
+    }
+    return sendJson(res, 200, { ok: true, complete: ownership !== void 0 && probe.complete, users });
   } };
   const setting = deps.defaultWorkspaceSetting;
   const settingRoute = setting === void 0 ? void 0 : { kind: "exact", path: "/api/auth/admin/settings/default-workspace", handler: async (req, res) => {
@@ -2852,7 +3146,7 @@ function createAdminRoutes(deps) {
     sidebarSetting.set(body.enabled);
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() });
   } };
-  const routes = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable];
+  const routes = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable, userSessionsRoute];
   if (hostsRoute !== void 0) routes.push(hostsRoute);
   if (settingRoute !== void 0) routes.push(settingRoute);
   if (remoteSettingRoute !== void 0) routes.push(remoteSettingRoute);
@@ -3595,6 +3889,9 @@ function apply(ctx, config) {
   const dataDir = config.dataDir === "" ? join4(resolveDshHome(), ".dsh-login") : config.dataDir;
   const store = new SessionStore(config.sessionTtl, join4(dataDir, "sessions.json"));
   const users = new UserStore(ctx.credentials, credentialRef(`${config.password}_USERS`));
+  const roles = new RoleIndex(users);
+  void roles.refresh();
+  const refreshRoles = () => roles.refresh();
   const ownership = new OwnershipIndex(join4(dataDir, "ownership.json"));
   const hosts = new TrustedHosts(join4(dataDir, "trusted-hosts.json"));
   const defaultWorkspaceSetting = new DefaultWorkspaceSetting(join4(dataDir, "settings.json"), config.defaultWorkspace);
@@ -3605,7 +3902,7 @@ function apply(ctx, config) {
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
   const gatewayConfig = { ...config, distIndex };
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts };
+  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts, onAccountsChanged: refreshRoles };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
   const workspaceRoot = config.workspaceRoot === "" ? join4(resolveDshHome(), "workspaces") : config.workspaceRoot;
   const provisioner = new DefaultWorkspaceProvisioner({
@@ -3630,7 +3927,11 @@ function apply(ctx, config) {
       res.end(html);
     }
   };
-  const identity = createWebIdentity(ctx, store);
+  const peerRoleOf = (username, isAdmin) => {
+    const scope = roles.visibilityOf(username, isAdmin);
+    return scope.all ? "owner" : isAdmin ? "admin" : "user";
+  };
+  const identity = createWebIdentity(ctx, store, { roleOf: peerRoleOf });
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity);
   ctx.effect(() => ctx.webServer.register(loginPageRoute), "dsh-login: /login");
   ctx.effect(() => ctx.webServer.register({
@@ -3657,7 +3958,20 @@ function apply(ctx, config) {
     auth: "anonymous",
     handler: createLogoutRedirectHandler(store)
   }), "dsh-login: /logout");
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
+  for (const route of createAdminRoutes({
+    users,
+    store,
+    hosts,
+    defaultWorkspaceSetting,
+    remoteWebUiSetting,
+    sidebarSetting,
+    remoteWebUiCompat,
+    onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50),
+    roles,
+    ownership,
+    sessionSource: () => createHostSessionSource(ctx),
+    onAccountsChanged: refreshRoles
+  })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: "anonymous" }), `dsh-login: ${route.path}`);
   }
   const bootCompat = applyWithRetry(remoteWebUiCompat, remoteWebUiSetting.get(), config.remoteWebUiPublicBaseUrl);
@@ -3676,6 +3990,8 @@ function apply(ctx, config) {
       "dsh-login: connection authentication provider"
     );
   });
+  const visibility = (username, isAdmin) => roles.visibilityOf(username, isAdmin);
+  const visibleOwnedProvider = (owners) => probeVisibleSessionIds(owners, ownership, createHostSessionSource(ctx));
   if (config.apiBridgeAuth) {
     const reported = /* @__PURE__ */ new Set();
     const reportUnknownMethod = (method, username) => {
@@ -3693,6 +4009,8 @@ function apply(ctx, config) {
         ownership,
         quietDenials: config.quietDenials,
         ownedProvider,
+        visibility,
+        visibleOwnedProvider,
         provisioner,
         onUnknownMethod: reportUnknownMethod
       }), { global: true }),
@@ -3708,7 +4026,12 @@ function apply(ctx, config) {
     const guardDeps = {
       store,
       ownership,
-      sessionSource: () => createHostSessionSource(ctx)
+      sessionSource: () => createHostSessionSource(ctx),
+      // Same tier resolver as the bridge wall: the dispatch guard resolves the
+      // live scope per call, so an owner promotion (or a stale peer tag) can
+      // never widen or narrow the enforced set by accident.
+      visibility: (user) => roles.visibilityOf(user.username, user.isAdmin),
+      visibleOwnedProvider
     };
     ctx.inject(["connection", "typertGateway"], (fork) => {
       fork.effect(() => {

@@ -15,7 +15,10 @@ import { createLoginHandler } from '../src/http/login-api.ts'
 import { createAdminRoutes } from '../src/http/admin-api.ts'
 import { TrustedHosts } from '../src/state/hosts.ts'
 import { DefaultWorkspaceSetting } from '../src/state/workspace-setting.ts'
+import { OwnershipIndex } from '../src/state/ownership.ts'
+import { RoleIndex } from '../src/state/roles.ts'
 import { BooleanSetting } from '../src/lib/boolean-setting.ts'
+import type { SessionListSource } from '../src/policy/bridge-list-filter.ts'
 
 let root: string | undefined
 let context: Context | undefined
@@ -31,7 +34,30 @@ afterEach(async () => {
  * Boot a real webserver plus login + all admin routes wired against ONE
  * UserStore/SessionStore pair (the shape src/index.ts composes).
  */
-async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enabled: boolean) => Promise<string> } }): Promise<{
+interface TierSeed {
+  /** Additional admin accounts created before the routes are wired. */
+  admins?: string[]
+  /** Live session.list items (ownership is recorded for top-level sessions only). */
+  sessions?: Array<{
+    sessionId: string
+    owner: string
+    parentSessionId?: string
+    updatedAt?: number
+    running?: boolean
+    cwd?: string
+    title?: string
+  }>
+  /** Make the live session probe throw (complete:false path). */
+  failProbe?: boolean
+}
+
+interface TierWiring {
+  roles?: RoleIndex
+  ownership?: OwnershipIndex
+  sessionSource?: () => SessionListSource | undefined
+}
+
+async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enabled: boolean) => Promise<string> }; tiers?: TierSeed }): Promise<{
   ctx: Context
   port: number
   users: UserStore
@@ -40,6 +66,8 @@ async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enable
   setting: DefaultWorkspaceSetting
   compatSetting: BooleanSetting
   sidebarSetting: BooleanSetting
+  roles?: RoleIndex
+  ownership?: OwnershipIndex
 }> {
   root = await mkdtemp(join(tmpdir(), 'dsh-login-admin-'))
   const configPath = join(root, 'cordis.yml')
@@ -73,16 +101,66 @@ async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enable
   const sidebarSetting = new BooleanSetting(join(root, 'settings-sidebar.json'), true)
   if (seed?.rootPassword !== undefined) await users.create('root', seed.rootPassword, true)
   await users.create('bob', 'bobpw', false)
-  ctx_routes(context, users, store, hosts, setting, compatSetting, sidebarSetting, seed?.compat?.onApply)
-  return { ctx: context, port: context.webServer.port, users, store, hosts, setting, compatSetting, sidebarSetting }
+  let wiring: TierWiring | undefined
+  const tiers = seed?.tiers
+  if (tiers !== undefined) {
+    for (const admin of tiers.admins ?? []) await users.create(admin, `${admin}pw`, true)
+    const ownership = new OwnershipIndex(join(root, 'ownership.json'))
+    for (const session of tiers.sessions ?? []) {
+      // Lineage children are deliberately left unattributed: the closure must
+      // record them against their parent's owner.
+      if (session.parentSessionId === undefined) ownership.record(session.sessionId, session.owner)
+    }
+    const roles = new RoleIndex(users)
+    await roles.refresh()
+    const items = (tiers.sessions ?? []).map(session => ({
+      sessionId: session.sessionId,
+      ...(session.parentSessionId === undefined ? {} : { parentSessionId: session.parentSessionId }),
+      updatedAt: session.updatedAt ?? 0,
+      running: session.running === true,
+      cwd: session.cwd ?? '/workspace',
+      ...(session.title === undefined ? {} : { title: session.title }),
+    }))
+    const sessionSource = (): SessionListSource => ({
+      async invoke() {
+        if (tiers.failProbe === true) throw new Error('session probe unavailable')
+        return { items }
+      },
+    })
+    wiring = { roles, ownership, sessionSource }
+  }
+  ctx_routes(context, users, store, hosts, setting, compatSetting, sidebarSetting, seed?.compat?.onApply, wiring)
+  return {
+    ctx: context,
+    port: context.webServer.port,
+    users,
+    store,
+    hosts,
+    setting,
+    compatSetting,
+    sidebarSetting,
+    ...wiring,
+  }
 }
 
-function ctx_routes(ctx: Context, users: UserStore, store: SessionStore, hosts?: TrustedHosts, setting?: DefaultWorkspaceSetting, compatSetting?: BooleanSetting, sidebarSetting?: BooleanSetting, onRemoteWebUiApply?: (enabled: boolean) => Promise<string>): void {
+function ctx_routes(ctx: Context, users: UserStore, store: SessionStore, hosts?: TrustedHosts, setting?: DefaultWorkspaceSetting, compatSetting?: BooleanSetting, sidebarSetting?: BooleanSetting, onRemoteWebUiApply?: (enabled: boolean) => Promise<string>, wiring?: TierWiring): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/auth/login', auth: 'anonymous',
-    handler: createLoginHandler({ users, store, sessionTtl: 3600 }),
+    handler: createLoginHandler({ users, store, sessionTtl: 3600, onAccountsChanged: () => wiring?.roles?.refresh() }),
   }), 'login')
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting: setting, remoteWebUiSetting: compatSetting, sidebarSetting, onRemoteWebUiApply })) {
+  for (const route of createAdminRoutes({
+    users,
+    store,
+    hosts,
+    defaultWorkspaceSetting: setting,
+    remoteWebUiSetting: compatSetting,
+    sidebarSetting,
+    onRemoteWebUiApply,
+    roles: wiring?.roles,
+    ownership: wiring?.ownership,
+    sessionSource: wiring?.sessionSource,
+    onAccountsChanged: () => wiring?.roles?.refresh(),
+  })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `admin: ${route.path}`)
   }
 }
@@ -520,5 +598,106 @@ describe('GET /admin (removed standalone page)', () => {
     // webserver itself answers 404 for admin and ordinary sessions alike.
     expect((await req(port, 'GET', '/admin', undefined, cookie)).status).toBe(404)
     expect((await req(port, 'GET', '/admin')).status).toBe(404)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Live session inventory grouped by account, narrowed to the caller's
+// visibility scope. Owner: every account. Ordinary admin: itself + ordinary
+// users, never another admin or the owner. Ordinary user: route is admin-gated.
+// ---------------------------------------------------------------------------
+
+interface UserSessionsBody {
+  ok: boolean
+  complete: boolean
+  users: Array<{
+    username: string
+    role: string
+    sessions: Array<{ sessionId: string; updatedAt: number; running: boolean; cwd: string; title?: string }>
+  }>
+}
+
+/** Sessions used by the user-sessions tests (the child has no direct attribution). */
+const TIER_SESSIONS: NonNullable<TierSeed['sessions']> = [
+  { sessionId: 's-owner-old', owner: 'root', updatedAt: 100, cwd: '/w/root' },
+  { sessionId: 's-owner-new', owner: 'root', updatedAt: 300, running: true, cwd: '/w/root', title: 'owner work' },
+  { sessionId: 's-admin-a', owner: 'root2', updatedAt: 200, running: true, cwd: '/w/root2' },
+  { sessionId: 's-admin-b', owner: 'root3', updatedAt: 250, cwd: '/w/root3' },
+  { sessionId: 's-bob', owner: 'bob', updatedAt: 50, cwd: '/w/bob' },
+  { sessionId: 's-bob-child', owner: 'bob', parentSessionId: 's-bob', updatedAt: 400, running: true, cwd: '/w/bob' },
+]
+
+describe('GET /api/auth/admin/user-sessions', () => {
+  it('lists every account and its sessions for the owner, sorted by updatedAt desc', { timeout: 60_000 }, async () => {
+    const { port } = await boot({ rootPassword: 'rootpw', tiers: { admins: ['root2', 'root3'], sessions: TIER_SESSIONS } })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'GET', '/api/auth/admin/user-sessions', undefined, cookie)
+    expect(res.status).toBe(200)
+    const body = res.json as UserSessionsBody
+    expect(body.ok).toBe(true)
+    expect(body.complete).toBe(true)
+    expect(body.users.map(user => user.username)).toEqual(['root', 'bob', 'root2', 'root3'])
+    expect(body.users.map(user => user.role)).toEqual(['owner', 'user', 'admin', 'admin'])
+
+    const root = body.users.find(user => user.username === 'root')!
+    expect(root.sessions.map(session => session.sessionId)).toEqual(['s-owner-new', 's-owner-old'])
+    expect(root.sessions[0]).toMatchObject({ updatedAt: 300, running: true, cwd: '/w/root', title: 'owner work' })
+    expect('title' in root.sessions[1]!).toBe(false)
+
+    // The owner sees the other admins' sessions too.
+    expect(body.users.find(user => user.username === 'root2')!.sessions.map(session => session.sessionId)).toEqual(['s-admin-a'])
+    expect(body.users.find(user => user.username === 'root3')!.sessions.map(session => session.sessionId)).toEqual(['s-admin-b'])
+
+    // The lineage child is attributed through its parent, to bob's owner.
+    const bob = body.users.find(user => user.username === 'bob')!
+    expect(bob.sessions.map(session => session.sessionId)).toEqual(['s-bob-child', 's-bob'])
+  })
+
+  it('shows an ordinary admin itself and ordinary users, never another admin or the owner', { timeout: 60_000 }, async () => {
+    const { port } = await boot({ rootPassword: 'rootpw', tiers: { admins: ['root2', 'root3'], sessions: TIER_SESSIONS } })
+    const cookie = await loginCookie(port, 'root2', 'root2pw')
+    const res = await req(port, 'GET', '/api/auth/admin/user-sessions', undefined, cookie)
+    expect(res.status).toBe(200)
+    const body = res.json as UserSessionsBody
+    expect(body.complete).toBe(true)
+    expect(body.users.map(user => user.username)).toEqual(['bob', 'root2'])
+    expect(body.users.map(user => user.role)).toEqual(['user', 'admin'])
+    expect(body.users.flatMap(user => user.sessions.map(session => session.sessionId)).sort())
+      .toEqual(['s-admin-a', 's-bob', 's-bob-child'])
+  })
+
+  it('reports complete:false and empty session arrays when the live probe fails', { timeout: 60_000 }, async () => {
+    const { port } = await boot({ rootPassword: 'rootpw', tiers: { admins: ['root2'], sessions: TIER_SESSIONS, failProbe: true } })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'GET', '/api/auth/admin/user-sessions', undefined, cookie)
+    expect(res.status).toBe(200)
+    const body = res.json as UserSessionsBody
+    expect(body.complete).toBe(false)
+    expect(body.users.map(user => user.username)).toEqual(['root', 'bob', 'root2'])
+    for (const user of body.users) expect(user.sessions).toEqual([])
+  })
+
+  it('promotes the next-earliest admin to owner after the owner account is removed', { timeout: 60_000 }, async () => {
+    const { port } = await boot({ rootPassword: 'rootpw', tiers: { admins: ['root2', 'root3'], sessions: TIER_SESSIONS } })
+    const rootCookie = await loginCookie(port, 'root', 'rootpw')
+    const root2Cookie = await loginCookie(port, 'root2', 'root2pw')
+    expect((await req(port, 'POST', '/api/auth/admin/users/remove', { username: 'root' }, rootCookie)).status).toBe(200)
+
+    const res = await req(port, 'GET', '/api/auth/admin/user-sessions', undefined, root2Cookie)
+    expect(res.status).toBe(200)
+    const body = res.json as UserSessionsBody
+    expect(body.users.map(user => user.username)).toEqual(['bob', 'root2', 'root3'])
+    expect(body.users.find(user => user.username === 'root2')!.role).toBe('owner')
+    // The promoted owner now sees the remaining admin's sessions too.
+    expect(body.users.find(user => user.username === 'root3')!.sessions.map(session => session.sessionId)).toEqual(['s-admin-b'])
+  })
+
+  it('is admin-gated: 403 for an ordinary user, 401 anonymously, 405 for a non-GET', { timeout: 60_000 }, async () => {
+    const { port } = await boot({ rootPassword: 'rootpw', tiers: { admins: ['root2'], sessions: TIER_SESSIONS } })
+    const bobCookie = await loginCookie(port, 'bob', 'bobpw')
+    expect((await req(port, 'GET', '/api/auth/admin/user-sessions', undefined, bobCookie)).status).toBe(403)
+    expect((await req(port, 'GET', '/api/auth/admin/user-sessions')).status).toBe(401)
+    const rootCookie = await loginCookie(port, 'root', 'rootpw')
+    expect((await req(port, 'POST', '/api/auth/admin/user-sessions', {}, rootCookie)).status).toBe(405)
   })
 })

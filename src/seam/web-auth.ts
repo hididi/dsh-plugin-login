@@ -33,6 +33,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { extractSessionToken } from '../lib/auth.ts'
 import { tagPeer, type PeerUser } from './dispatch-guard.ts'
 import type { SessionStore } from '../state/session.ts'
+import type { Role } from '../policy/visibility.ts'
 
 /** Request headers as either the Fetch `Headers` or a node:http record. */
 export type HeaderSource = Headers | Readonly<Record<string, string | readonly string[] | undefined>>
@@ -126,16 +127,34 @@ export interface WebIdentity {
   disposeAll(): void
 }
 
+/** Optional tier resolver for the peers this identity mints. */
+export interface WebIdentityOptions {
+  /**
+   * Synchronous tier resolver (RoleIndex.roleOf). When present, claimed peers
+   * carry `role` so dispatch/follow filtering can read the tier off the tag;
+   * the seams still consult the live resolver for enforcement, so a stale tag
+   * (owner promotion without re-admission) can never widen access.
+   */
+  roleOf?: (username: string, isAdmin: boolean) => Role | undefined
+}
+
 /**
  * Create the identity authority for one plugin fiber.
  * @param ctx - plugin context; the connection service is read lazily.
  * @param store - dsh-login session store.
+ * @param options - optional tier resolver for the peer tag.
  * @returns the identity authority.
  */
-export function createWebIdentity(ctx: Context, store: SessionStore): WebIdentity {
+export function createWebIdentity(ctx: Context, store: SessionStore, options: WebIdentityOptions = {}): WebIdentity {
   const peers = new Map<string, PeerScopeLike>()
 
   const connection = (): ConnectionLike | undefined => ctx.get('connection') as ConnectionLike | undefined
+
+  function withTier(user: PeerUser): PeerUser {
+    if (user.role !== undefined || options.roleOf === undefined) return user
+    const role = options.roleOf(user.username, user.isAdmin)
+    return role === undefined ? user : { ...user, role }
+  }
 
   function peerForSession(token: string, user: PeerUser): PeerScopeLike | undefined {
     const existing = peers.get(token)
@@ -151,7 +170,7 @@ export function createWebIdentity(ctx: Context, store: SessionStore): WebIdentit
       }
     }
     const peer = service.createPeer({ principal: { kind: 'owner' } })
-    tagPeer(peer, user)
+    tagPeer(peer, withTier(user))
     peers.set(token, peer)
     return peer
   }

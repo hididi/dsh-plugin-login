@@ -54,8 +54,9 @@ import type { SessionStore } from '../state/session.ts'
 import type { OwnershipIndex } from '../state/ownership.ts'
 import { classifyWireMethod } from '../lib/api-filter.ts'
 import { collectIds, GUARDED_ID_FIELDS } from '../policy/remote-guard.ts'
-import { probeOwnedSessionIds } from '../policy/bridge-list-filter.ts'
+import { probeVisibleSessionIds } from '../policy/bridge-list-filter.ts'
 import type { SessionListSource } from '../policy/bridge-list-filter.ts'
+import type { Visibility } from '../policy/visibility.ts'
 
 /** Remote event endpoints (packages/api/gateway/src/stream-protocol.ts). */
 export const REMOTE_EVENT_STREAM_ENDPOINT = '$events'
@@ -72,6 +73,12 @@ const PEER_USER: unique symbol = Symbol('dsh-login.peer-user')
 export interface PeerUser {
   username: string
   isAdmin: boolean
+  /**
+   * The tier resolved at admission from the role index. Optional because
+   * legacy compositions (and the rc.5 admit path) only know `isAdmin`; the
+   * dispatch verdict still derives the live tier from `visibility`.
+   */
+  role?: 'owner' | 'admin' | 'user'
 }
 
 /** Minimal peer surface the guards rely on (a superset is fine). */
@@ -112,6 +119,19 @@ export interface DispatchGuardDeps {
   ownership: OwnershipIndex
   /** Live owned-session resolver for follow filtering; may return undefined (sidecar-only). */
   sessionSource: () => SessionListSource | undefined
+  /**
+   * Synchronous visibility resolver built on the role index. Absent keeps the
+   * legacy behavior — an `isAdmin` peer bypasses every restriction — which is
+   * what older tests and misconfigured hosts expect.
+   */
+  visibility?: (user: PeerUser) => Visibility | undefined
+  /**
+   * Visible-owner-scoped session resolver for follow filtering. It receives the
+   * owners whose sessions the stream may show and returns their owned set, or
+   * undefined when the live probe failed (the caller then falls back to the
+   * sidecar's direct entries for those owners).
+   */
+  visibleOwnedProvider?: (owners: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>
 }
 
 /** Frame shapes of `workspace.follow` (packages/api/workspace-controller/src/types.ts). */
@@ -141,7 +161,25 @@ export function peerUser(peer: unknown): PeerUser | undefined {
   if (typeof user !== 'object' || user === null) return undefined
   const username = (user as { username?: unknown }).username
   if (typeof username !== 'string' || username === '') return undefined
-  return { username, isAdmin: user.isAdmin === true }
+  const role = (user as { role?: unknown }).role
+  const taggedUser: PeerUser = { username, isAdmin: user.isAdmin === true }
+  if (role === 'owner' || role === 'admin' || role === 'user') taggedUser.role = role
+  return taggedUser
+}
+
+/**
+ * Attach the tier derived from the live role index to a peer tag.
+ *
+ * The tag is an admission-time hint (the dispatch verdict keeps consulting the
+ * live resolver, so an owner promotion is picked up without re-admission); it
+ * exists so follow filtering and diagnostics can see the tier without another
+ * lookup. Without a visibility resolver the tag keeps its historical shape.
+ */
+function withRole(user: PeerUser, deps: DispatchGuardDeps): PeerUser {
+  if (user.role !== undefined) return user
+  const scope = deps.visibility?.(user)
+  if (scope === undefined) return user
+  return { ...user, role: scope.all ? 'owner' : (user.isAdmin ? 'admin' : 'user') }
 }
 
 /** Resolve the dsh-login user behind an incoming request (cookie → session). */
@@ -191,7 +229,8 @@ export function installAdmitShadow(
     if (token !== undefined) {
       const session = deps.store.verify(token)
       if (session !== undefined) {
-        return { ...admission, peer: wrapTagged(admission.peer, { username: session.user, isAdmin: session.isAdmin }, token, wrappers) }
+        const user = withRole({ username: session.user, isAdmin: session.isAdmin }, deps)
+        return { ...admission, peer: wrapTagged(admission.peer, user, token, wrappers) }
       }
     }
     return isBrowser ? { rejection: 401 } : admission
@@ -314,10 +353,19 @@ function shadowStream(target: Record<string, unknown>, deps: DispatchGuardDeps, 
 }
 
 /**
- * Shared dispatch verdict for a tagged (non-admin) peer. Returns 'deny' or
- * 'pass'; untagged peers, admins, the `$events` endpoints, and any
- * non-`ns/method` endpoint shape pass — the last one is upstream's own
- * malformed-endpoint error to give.
+ * Shared dispatch verdict for a tagged peer. Returns 'deny' or 'pass';
+ * untagged peers, the `$events` endpoints, and any non-`ns/method` endpoint
+ * shape pass — the last one is upstream's own malformed-endpoint error to give.
+ *
+ * Tiers (resolved from the live role index when one is wired):
+ *  - owner: pass everything;
+ *  - admin: method classification is skipped (admins keep the full surface),
+ *    but every guarded id is still checked against the visible scope, so a
+ *    method addressing another admin's session is denied;
+ *  - user: the historical wire-surface allow-list plus own-id checks.
+ *
+ * Without a visibility resolver the historical behavior is kept exactly:
+ * `isAdmin` passes unconditionally.
  */
 function dispatchVerdict(
   endpoint: unknown,
@@ -329,23 +377,33 @@ function dispatchVerdict(
 ): 'deny' | 'pass' {
   const user = peerUser(peer)
   if (user === undefined) return 'pass'
-  if (user.isAdmin) return 'pass'
+  const scope = deps.visibility?.(user)
+  const role = scope !== undefined
+    ? (scope.all ? 'owner' : (user.isAdmin ? 'admin' : 'user'))
+    : (user.role ?? (user.isAdmin ? 'admin' : 'user'))
+  if (role === 'owner') return 'pass'
+  // Legacy admin (no role index wired): every restriction stays bypassed.
+  if (role === 'admin' && scope === undefined) return 'pass'
   if (typeof endpoint !== 'string' || endpoint === '') return 'pass'
   if (endpoint === REMOTE_EVENT_STREAM_ENDPOINT || endpoint === REMOTE_EVENT_RESULT_ENDPOINT) return 'pass'
   const parts = endpoint.split('/')
   if (parts.length !== 2) return 'pass'
   const dotted = `${parts[0]}.${parts[1]}`
-  const classification = classifyWireMethod(dotted)
-  if (classification !== 'user') {
-    if (classification === 'unknown' && !warnedUnknown.has(dotted)) {
-      warnedUnknown.add(dotted)
-      warn(`dsh-login: stream guard denied unknown wire method '${dotted}' — upstream may have renamed it; refresh src/api-filter.ts`)
+  if (role !== 'admin') {
+    const classification = classifyWireMethod(dotted)
+    if (classification !== 'user') {
+      if (classification === 'unknown' && !warnedUnknown.has(dotted)) {
+        warnedUnknown.add(dotted)
+        warn(`dsh-login: stream guard denied unknown wire method '${dotted}' — upstream may have renamed it; refresh src/api-filter.ts`)
+      }
+      return 'deny'
     }
-    return 'deny'
   }
   const args = readDispatchArgs(payload)
   for (const id of guardedIds(args)) {
-    if (deps.ownership.lookup(id) !== user.username) return 'deny'
+    const owner = deps.ownership.lookup(id)
+    const visible = scope !== undefined ? scope.sees(owner) : owner === user.username
+    if (!visible) return 'deny'
   }
   return 'pass'
 }
@@ -378,13 +436,51 @@ function wrapFollowSource(
   warn: (message: string) => void,
 ): unknown {
   const user = peerUser(peer)
-  if (user === undefined || user.isAdmin) return source
+  if (user === undefined) return source
+  // Owner (all visible) and legacy admins (no role index) keep the raw stream;
+  // a non-owner admin is narrowed exactly like an ordinary user, but over its
+  // visible owners set instead of just itself.
+  const scope = deps.visibility?.(user)
+  if (scope === undefined) {
+    if (user.isAdmin || user.role === 'owner') return source
+    return narrowFollowSource(source, deps, user, new Set([user.username]), warn)
+  }
+  if (scope.all) return source
+  return narrowFollowSource(source, deps, user, scope.owners, warn)
+}
+
+function narrowFollowSource(
+  source: unknown,
+  deps: DispatchGuardDeps,
+  user: PeerUser,
+  owners: ReadonlySet<string>,
+  warn: (message: string) => void,
+): unknown {
   if (typeof source !== 'object' || source === null) return source
   if (typeof (source as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] !== 'function') {
     warn('dsh-login: workspace.follow guard skipped — upstream stream handle is not async-iterable')
     return source
   }
-  return filterWorkspaceFollowFrames(source as AsyncIterable<unknown>, deps, user)
+  return filterWorkspaceFollowFrames(source as AsyncIterable<unknown>, deps, user, owners)
+}
+
+/**
+ * Resolve the visible-session set for a follow frame: the injected provider
+ * first (it can use whichever host session surface is live), otherwise the
+ * sidecar-backed probe. A failed provider degrades to the probe instead of
+ * opening the stream up; the probe itself never returns undefined.
+ */
+async function resolveVisibleOwned(
+  deps: DispatchGuardDeps,
+  owners: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> {
+  if (deps.visibleOwnedProvider !== undefined) {
+    try {
+      const owned = await deps.visibleOwnedProvider(owners)
+      if (owned !== undefined) return owned
+    } catch { /* fall through to the sidecar-backed probe */ }
+  }
+  return probeVisibleSessionIds(owners, deps.ownership, deps.sessionSource())
 }
 
 /**
@@ -392,24 +488,27 @@ function wrapFollowSource(
  * the upstream workspace-controller's per-principal filter:
  *
  *  - `baseline`/`replace` rebuild the owner-view model and deliver only the
- *    workspaces this user owns (directly via the ownership index, or through
- *    any owned session inside the workspace's `sessionIds`).
+ *    workspaces this viewer can see (directly owned by a visible owner, or
+ *    through any visible session inside the workspace's `sessionIds`).
  *  - `upsert` forwards newly visible workspaces (narrowed), and resyncs an
  *    already-delivered workspace that just lost visibility with a `replace`.
  *  - `remove` is only forwarded for workspaces the client actually received.
  *  - `order` is re-delivered narrowed, or as a `replace` resync when a
  *    previously delivered workspace is no longer visible.
- *  - `archived`/`pinned` are forwarded narrowed to owned sessions.
+ *  - `archived`/`pinned` are forwarded narrowed to visible sessions.
  *  - Unknown frame shapes are dropped (fail closed) instead of forwarded.
  *
- * The owned-session set is refreshed from the sidecar plus a live session
+ * The visible-session set is refreshed from the sidecar plus a live session
  * probe before every frame, so long-running streams pick up newly created
- * sessions without a reconnect.
+ * sessions without a reconnect. An ordinary user passes only its own username
+ * as a visible owner; a non-owner admin passes the owners its visibility scope
+ * covers (itself plus ordinary users).
  */
 export async function* filterWorkspaceFollowFrames(
   source: AsyncIterable<unknown>,
   deps: DispatchGuardDeps,
   user: PeerUser,
+  visibleOwners: ReadonlySet<string> = new Set([user.username]),
 ): AsyncGenerator<unknown, void, undefined> {
   const model = new Map<string, Record<string, unknown>>()
   const delivered = new Set<string>()
@@ -423,7 +522,8 @@ export async function* filterWorkspaceFollowFrames(
   const ownsWorkspace = (item: Record<string, unknown>, owned: ReadonlySet<string>): boolean => {
     const workspaceId = item.workspaceId
     if (typeof workspaceId !== 'string' || workspaceId === '') return false
-    if (deps.ownership.lookup(workspaceId) === user.username) return true
+    const workspaceOwner = deps.ownership.lookup(workspaceId)
+    if (workspaceOwner !== undefined && visibleOwners.has(workspaceOwner)) return true
     for (const sessionId of stringList(item.sessionIds)) {
       if (owned.has(sessionId)) return true
     }
@@ -460,7 +560,7 @@ export async function* filterWorkspaceFollowFrames(
   for await (const raw of source) {
     if (typeof raw !== 'object' || raw === null) continue
     const frame = raw as WorkspaceFollowFrameLike
-    const owned = await probeOwnedSessionIds(user.username, deps.ownership, deps.sessionSource())
+    const owned = await resolveVisibleOwned(deps, visibleOwners)
     switch (frame.type) {
       case 'baseline':
       case 'replace': {

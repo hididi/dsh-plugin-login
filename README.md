@@ -38,7 +38,7 @@ The DSH Web GUI ships with **no login** — it assumes a single user on localhos
 - 🙈 **Conversation isolation** — ordinary users see and act on **their own** conversations only (including their subagents/forks); the bridge wall denies non-whitelisted methods and narrows `session.list`/`session.search`/`workspace.list` responses to owned sessions, and the dispatch-seam guard ownership-checks every dispatch (including per-user `workspace.follow` frame filtering); other users' sessions, messages, and workspaces are invisible; credentials, host settings, and other admin domains are forbidden wholesale
 - 🎭 **Whole-UI role gate** — for ordinary users the gateway filters the client boot graph (`window.__DSH_BOOT__`) before serving the page, so admin-only UI plugins never mount (`uiRoleGate`, on by default)
 - 🛠 **User management** — an admin-only 用户管理 entry in the **main page's left sidebar** opens the full panel; its 侧边栏显示 switch hides/shows that entry live. In the main page it renders as a proper full page (hero, 账户总数 / 在线 / 已禁用 stat tiles, then titled blocks: account list with an avatar column, new user, trusted hosts, and a 登录与访问 block whose switches sit as hairline rows); in 设置 → 用户管理 it stays a compact card stack. Inside: last-login time, online session count, reset password, disable, remove; disabling/removing/password-changes **immediately revoke** that user's live sessions. 设置 → 用户管理 always stays available as the recovery path
-- 👑 **Admin exception** — the admin is not isolated: all sessions visible, full configuration access
+- 👑 **Three-tier roles (owner / admin / user)** — the earliest-created admin account is the **owner** and sees every account's sessions; every other admin sees its own sessions plus ordinary users' sessions but never another admin's or the owner's (management inventory: `GET /api/auth/admin/user-sessions`). The owner is derived from the stored accounts — no persisted role field — so deleting it promotes the next-earliest admin (see [docs/three-tier-roles.md](docs/three-tier-roles.md))
 - 🚪 **Logout** — every user gets a logout entry in their settings panel
 - 🌐 **Remote access friendly** — reach the GUI through frp/隧道/tunnels or a LAN IP without hand-editing `trustedHosts`: the `/api` host-trust fence uses a live set (LAN literals + `trustedHosts` + auto-learned hosts), and any successful login learns its Host into a persisted whitelist you can manage in 设置 → 用户管理
 
@@ -227,7 +227,7 @@ npm run verify:imports
 npm run build
 ```
 
-The `.spec.ts` files are the canonical vitest definitions, including the pure/multi-user-adjacent suites (`users`, `ownership`, `hosts`, `admin-api`, `session`, `gateway`, `capabilities`, `remote-web-ui-compat`, `client-bundle`, `settings-panel`, `plugin-entry`, `bridge-list-filter`, …). The `connection` / `api-filter` / `multiuser-e2e` specs were **removed** in the option-A adaptation (they tested the deleted `dsh-host-apiproxy` `/api` takeover); the dispatch-seam guard (admission tagging, per-user dispatch gating, `workspace.follow` frame filtering) is covered by `tests/dispatch-guard.spec.ts`, the REMOTE-layer isolation guard by `tests/remote-guard.spec.ts` (ownership scoping, admin passthrough, array/nested id-arg ownership), and the bridge wall (401 + method gate + quiet denials + record/filter tee + provisioning trigger) by `tests/api-bridge-auth.spec.ts`. CI runs the full suite on Node 24.22.3 and the latest Node 24.x, plus the legacy unit smoke tests, source-import checks, builds, and a committed-bundle freshness check. `node --import tsx/esm tests/runner.mjs` remains a lightweight unit smoke test. `node tests/integration-runner.mjs` runs the canonical gateway, multi-user login/setup/logout, and full-plugin HTTP integration specs.
+The `.spec.ts` files are the canonical vitest definitions, including the pure/multi-user-adjacent suites (`users`, `ownership`, `roles`, `visibility`, `hosts`, `admin-api`, `session`, `gateway`, `capabilities`, `remote-web-ui-compat`, `client-bundle`, `settings-panel`, `plugin-entry`, `bridge-list-filter`, …). The `connection` / `api-filter` / `multiuser-e2e` specs were **removed** in the option-A adaptation (they tested the deleted `dsh-host-apiproxy` `/api` takeover); the dispatch-seam guard (admission tagging, per-user dispatch gating, `workspace.follow` frame filtering, owner/admin/user tiers) is covered by `tests/dispatch-guard.spec.ts`, the REMOTE-layer isolation guard by `tests/remote-guard.spec.ts` (ownership scoping, admin passthrough, array/nested id-arg ownership), the bridge wall (401 + method gate + quiet denials + record/filter tee + provisioning trigger + tiered list filtering) by `tests/api-bridge-auth.spec.ts`, and the tiered management inventory by `tests/admin-api.spec.ts`. CI runs the full suite on Node 24.22.3 and the latest Node 24.x, plus the legacy unit smoke tests, source-import checks, builds, and a committed-bundle freshness check. `node --import tsx/esm tests/runner.mjs` remains a lightweight unit smoke test. `node tests/integration-runner.mjs` runs the canonical gateway, multi-user login/setup/logout, and full-plugin HTTP integration specs.
 
 ## Project structure
 
@@ -246,6 +246,7 @@ src/
 │   ├── session.ts    # SessionStore: sessions (user + admin flag) with TTL expiry
 │   ├── users.ts      # UserStore: user records, scrypt hashing, credentials-backed persistence
 │   ├── ownership.ts  # OwnershipIndex: sessionId → username sidecar (debounced JSON file)
+│   ├── roles.ts      # RoleIndex: synchronous owner/admin/user cache (derived, fail-closed)
 │   ├── hosts.ts      # TrustedHosts: trusted-host whitelist (live set + debounced JSON)
 │   ├── workspace-setting.ts  # 默认用户工作空间 runtime toggle (extends BooleanSetting)
 │   └── provision.ts  # DefaultWorkspaceProvisioner: per-user sandbox + registry workspace + seeded session
@@ -253,7 +254,8 @@ src/
 │   ├── capabilities.ts  # capability discovery (deriveCapabilities) + read-probe classifier
 │   ├── remote-guard.ts  # REMOTE-layer isolation guard (wrapRemoteGateway + createRemoteIsolation)
 │   ├── ui-gate.ts    # per-role whole-UI gate: filters the served __DSH_BOOT__ graph
-│   └── bridge-list-filter.ts  # owned-session closure + session/workspace.list narrowing
+│   ├── visibility.ts # three-tier derivation + visible-owner scope (pure)
+│   └── bridge-list-filter.ts  # visible-session closure + session/workspace.list narrowing
 ├── seam/             # layer 3 — the DSH enforcement seams
 │   ├── gateway.ts    # fallback login wall + serveStatic + peer-aware index render
 │   ├── root-route.ts # claims GET/HEAD / on the webserver/request waterfall

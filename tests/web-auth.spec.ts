@@ -133,6 +133,28 @@ describe('web identity', () => {
     expect((fake.created[0] as PeerScopeLike & { disposed?: boolean }).disposed).toBe(true)
     expect(identity.disposeAll()).toBeUndefined()
   })
+
+  it('tags claimed peers with the tier supplied by the role resolver', () => {
+    const ctx = new Context()
+    const store = new SessionStore(3600)
+    const fake = fakeConnection()
+    ctx.provide('connection', fake.service as never)
+    const identity = createWebIdentity(ctx, store, {
+      roleOf: (username, isAdmin) => {
+        if (username === 'root') return 'owner'
+        return isAdmin ? 'admin' : 'user'
+      },
+    })
+    const owner = store.create('root', true)
+    const admin = store.create('root2', true)
+    const user = store.create('alice', false)
+    expect(peerUser(identity.peerForSession(owner.token, { username: 'root', isAdmin: true })))
+      .toEqual({ username: 'root', isAdmin: true, role: 'owner' })
+    expect(peerUser(identity.peerForSession(admin.token, { username: 'root2', isAdmin: true })))
+      .toEqual({ username: 'root2', isAdmin: true, role: 'admin' })
+    expect(peerUser(identity.peerForSession(user.token, { username: 'alice', isAdmin: false })))
+      .toEqual({ username: 'alice', isAdmin: false, role: 'user' })
+  })
 })
 
 describe('alpha.1 connection admission (full composition)', () => {

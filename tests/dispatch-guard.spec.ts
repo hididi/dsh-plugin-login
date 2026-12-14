@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { installAdmitShadow, installDispatchShadows, filterWorkspaceFollowFrames, peerUser, deniedRpc } from '../src/seam/dispatch-guard.ts'
+import type { DispatchGuardDeps, PeerUser } from '../src/seam/dispatch-guard.ts'
 import { collectIds } from '../src/policy/remote-guard.ts'
 import { SessionStore } from '../src/state/session.ts'
 import { OwnershipIndex } from '../src/state/ownership.ts'
+import { visibilityOf, type Role } from '../src/policy/visibility.ts'
 import { buildCookieHeader } from '../src/lib/auth.ts'
 import { tmpFile } from './helpers.ts'
 import type { IncomingMessage } from 'node:http'
@@ -24,7 +26,12 @@ interface Harness {
   uninstalls: Array<() => void>
 }
 
-function harness(sessionSource?: () => undefined): Harness {
+interface HarnessOptions {
+  deps?: Partial<DispatchGuardDeps>
+  streamFrames?: unknown[]
+}
+
+function harness(sessionSource?: () => undefined, options: HarnessOptions = {}): Harness {
   const store = new SessionStore(3600)
   const ownership = new OwnershipIndex(tmpFile())
   const browserPeer = { id: 'browser-peer', principal: { kind: 'owner' }, interactions: 'answer', signal: new AbortController().signal }
@@ -51,12 +58,13 @@ function harness(sessionSource?: () => undefined): Harness {
     openWireStream: async (endpoint: string, payload: unknown) => {
       streamCalls.push({ endpoint, payload })
       return async function* stream(): AsyncGenerator<unknown> {
-        yield { type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } }
+        const frames = options.streamFrames ?? [{ type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } }]
+        for (const frame of frames) yield frame
       }()
     },
   }
   const warns: string[] = []
-  const deps = { store, ownership, sessionSource: sessionSource ?? (() => undefined) }
+  const deps = { store, ownership, sessionSource: sessionSource ?? (() => undefined), ...options.deps }
   const warn = (message: string): void => { warns.push(message) }
   const uninstalls = [
     installAdmitShadow(connection as never, deps, warn),
@@ -147,7 +155,7 @@ describe('dispatch shadows (issue #11)', () => {
     expect(calls(h).streamCalls).toHaveLength(1)
   })
 
-  it('passes admins unconditionally', async () => {
+  it('passes admins unconditionally when no visibility resolver is wired (legacy)', async () => {
     const h = harness()
     const peer = tagAs(h, 'root', true)
     await h.gateway.dispatchRpc('credentials/list', { args: {} }, new AbortController().signal, peer)
@@ -346,5 +354,136 @@ describe('dispatch guard regression coverage (issue #11)', () => {
     expect(collectIds('s1')).toEqual(['s1'])
     expect(collectIds({ sessionId: 's1' })).toEqual(['s1'])
     expect(collectIds([{ id: 's1' }, { id: 's2' }])).toEqual(['s1', 's2'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Three-tier visibility at the dispatch seam: the owner passes everything, an
+// ordinary admin keeps the full method surface but its guarded ids are checked
+// against its visible scope, and an ordinary user keeps the historical
+// classification gate. A non-owner admin's workspace.follow stream is narrowed
+// like an ordinary user's, over the owners it may see.
+// ---------------------------------------------------------------------------
+
+describe('three-tier visibility (dispatch guard)', () => {
+  const coreV1 = 'dsh-auth-v1=valid'
+  const tierRoles = new Map<string, Role>([
+    ['owner', 'owner'],
+    ['admin-a', 'admin'],
+    ['admin-b', 'admin'],
+    ['alice', 'user'],
+    ['bob', 'user'],
+  ])
+  const visibilityFor = (user: PeerUser) =>
+    visibilityOf({ username: user.username, role: user.isAdmin ? (tierRoles.get(user.username) ?? 'user') : 'user' }, tierRoles)
+
+  const taggedPeer = (h: Harness, user: string, isAdmin: boolean): unknown => {
+    const { token } = h.store.create(user, isAdmin)
+    return h.admit(fakeRequest(`${coreV1}; ${buildCookieHeader(token, 3600)}`)).peer
+  }
+
+  async function collectFrames(stream: unknown): Promise<Array<Record<string, unknown>>> {
+    const frames: Array<Record<string, unknown>> = []
+    for await (const frame of stream as AsyncIterable<unknown>) frames.push(frame as Record<string, unknown>)
+    return frames
+  }
+
+  it('tags admitted peers with the derived tier', () => {
+    const h = harness(undefined, { deps: { visibility: visibilityFor } })
+    expect(peerUser(taggedPeer(h, 'owner', true))).toMatchObject({ username: 'owner', isAdmin: true, role: 'owner' })
+    expect(peerUser(taggedPeer(h, 'admin-a', true))).toMatchObject({ username: 'admin-a', isAdmin: true, role: 'admin' })
+    expect(peerUser(taggedPeer(h, 'alice', false))).toMatchObject({ username: 'alice', isAdmin: false, role: 'user' })
+  })
+
+  it('keeps admin-only methods open for a non-owner admin', async () => {
+    const h = harness(undefined, { deps: { visibility: visibilityFor } })
+    const peer = taggedPeer(h, 'admin-a', true)
+    const result = await h.gateway.dispatchRpc('credentials/list', { args: {} }, new AbortController().signal, peer)
+    expect(result).toEqual({ ok: true, value: null })
+    expect(calls(h).dispatchCalls).toHaveLength(1)
+  })
+
+  it('denies a non-owner admin’s call that addresses another admin’s or the owner’s session', async () => {
+    const h = harness(undefined, { deps: { visibility: visibilityFor } })
+    h.ownership.record('s-owner', 'owner')
+    h.ownership.record('s-admin-a', 'admin-a')
+    h.ownership.record('s-admin-b', 'admin-b')
+    h.ownership.record('s-alice', 'alice')
+    const peer = taggedPeer(h, 'admin-a', true)
+
+    for (const sessionId of ['s-admin-b', 's-owner', 's-unknown']) {
+      const result = await h.gateway.dispatchRpc('session/page', { args: { sessionId } }, new AbortController().signal, peer)
+      expect(result, `${sessionId} must be denied for admin-a`).toEqual(deniedRpc())
+    }
+    expect(calls(h).dispatchCalls).toHaveLength(0)
+
+    for (const sessionId of ['s-admin-a', 's-alice']) {
+      const result = await h.gateway.dispatchRpc('session/page', { args: { sessionId } }, new AbortController().signal, peer)
+      expect(result, `${sessionId} must be visible to admin-a`).toEqual({ ok: true, value: null })
+    }
+    expect(calls(h).dispatchCalls).toHaveLength(2)
+  })
+
+  it('lets the owner address any session, including another admin’s', async () => {
+    const h = harness(undefined, { deps: { visibility: visibilityFor } })
+    h.ownership.record('s-admin-b', 'admin-b')
+    h.ownership.record('s-unknown', 'ghost')
+    const peer = taggedPeer(h, 'owner', true)
+    for (const sessionId of ['s-admin-b', 's-unknown']) {
+      const result = await h.gateway.dispatchRpc('session/page', { args: { sessionId } }, new AbortController().signal, peer)
+      expect(result).toEqual({ ok: true, value: null })
+    }
+    expect(calls(h).dispatchCalls).toHaveLength(2)
+  })
+
+  it('keeps the ordinary-user method gate when a visibility resolver is wired', async () => {
+    const h = harness(undefined, { deps: { visibility: visibilityFor } })
+    const peer = taggedPeer(h, 'alice', false)
+    const result = await h.gateway.dispatchRpc('credentials/list', { args: {} }, new AbortController().signal, peer)
+    expect(result).toEqual(deniedRpc())
+    expect(calls(h).dispatchCalls).toHaveLength(0)
+  })
+
+  it('narrows a non-owner admin’s workspace.follow stream to visible owners', async () => {
+    const ownership = new OwnershipIndex(tmpFile())
+    ownership.record('s-owner', 'owner')
+    ownership.record('s-admin-a', 'admin-a')
+    ownership.record('s-admin-b', 'admin-b')
+    ownership.record('s-alice', 'alice')
+    const workspace = (workspaceId: string, sessionIds: string[]): Record<string, unknown> => ({ workspaceId, sessionIds })
+    const h = harness(undefined, {
+      deps: {
+        ownership,
+        visibility: visibilityFor,
+        visibleOwnedProvider: async (owners) => {
+          expect([...owners].sort()).toEqual(['admin-a', 'alice', 'bob'])
+          return new Set(['s-admin-a', 's-alice'])
+        },
+      },
+      streamFrames: [{
+        type: 'baseline',
+        value: {
+          items: [
+            workspace('ws-owner', ['s-owner']),
+            workspace('ws-admin-a', ['s-admin-a']),
+            workspace('ws-admin-b', ['s-admin-b']),
+            workspace('ws-alice', ['s-alice']),
+            workspace('ws-shared', ['s-alice', 's-admin-b']),
+          ],
+          archivedSessionIds: ['s-alice', 's-admin-b'],
+          pinnedSessionIds: ['s-admin-b'],
+        },
+      }],
+    })
+    const peer = taggedPeer(h, 'admin-a', true)
+    const stream = await h.gateway.openWireStream('workspace/follow', { args: {} }, undefined as never, peer, new AbortController().signal, {}, {})
+    const frames = await collectFrames(stream)
+
+    expect(frames).toHaveLength(1)
+    const value = frames[0]!.value as { items: Array<{ workspaceId: string; sessionIds: string[] }>; archivedSessionIds: string[]; pinnedSessionIds: string[] }
+    expect(value.items.map(item => item.workspaceId)).toEqual(['ws-admin-a', 'ws-alice', 'ws-shared'])
+    expect(value.items[2]!.sessionIds).toEqual(['s-alice'])
+    expect(value.archivedSessionIds).toEqual(['s-alice'])
+    expect(value.pinnedSessionIds).toEqual([])
   })
 })

@@ -38,7 +38,7 @@ DSH 的 Web GUI 本身**没有登录**——它按“单用户、localhost”设
 - 🙈 **会话隔离** —— 普通用户只能看到、操作**自己**的对话（含其派生的子代理/分叉）；桥墙对普通用户拒绝白名单外的方法，并把 `session.list`/`session.search`/`workspace.list` 响应收窄为自己拥有的会话；dispatch-seam 守卫对每次分发做归属校验（含 `workspace.follow` 流的逐用户帧过滤）；其他人的会话、消息、工作区一律不可见；凭据、宿主设置等管理域整体禁用
 - 🎭 **整 UI 角色门** —— 普通用户的页面在返回前会过滤客户端引导图（`window.__DSH_BOOT__`），admin 专属 UI 插件不再挂载（`uiRoleGate`，默认开）
 - 🛠 **用户管理** —— 主界面左侧栏的管理员专属「用户管理」入口（点开即整版面版块）；在主界面里它是一张完整的整页：页头（hero）、账户总数 / 在线 / 已禁用 三个统计块，之后再按块划分（带首字母头像列与细线行的账户列表、新建用户、访问白名单、以及「登录与访问」块——三个开关以细分隔行呈现）；在「设置 → 用户管理」里仍保持紧凑的卡片栈。版块内的「侧边栏显示」开关可即时隐藏/显示该入口；内含最后登录时间、在线会话数、重置密码、禁用、删除；禁用/删除/改密会**立即吊销**该用户的现有会话。「设置 → 用户管理」始终保留，作为回退入口
-- 👑 **管理员例外** —— 管理员不受隔离限制，可见全部会话，可配置宿主
+- 👑 **三级角色（owner / admin / user）** —— 最早创建的管理员账号是**第一管理员（owner）**，可见全部账号的会话；其余管理员（普通管理员）只可见自己与普通用户的会话，**看不到其他管理员和第一管理员的会话**（管理视图：`GET /api/auth/admin/user-sessions`）。第一管理员按已存账号的创建时间推导，不新增持久化字段；删除该账号后，下一位最早创建的管理员自动成为第一管理员（详见 [docs/three-tier-roles.md](docs/three-tier-roles.md)）
 - 🚪 **登出** —— 每个用户的设置面板里都有登出入口
 - 🌐 **远程访问友好** —— 通过 frp/隧道或局域网 IP 访问 GUI 无需手改 `trustedHosts`：`/api` 主机信任围栏使用「实时有效集」（LAN 字面量 + `trustedHosts` + 已学习主机），且任何成功登录都会把请求 Host 学进持久化白名单，可在「设置 → 用户管理」里增删管理
 
@@ -200,7 +200,7 @@ npm run verify:imports
 npm run build
 ```
 
-`.spec.ts` 文件是标准的 vitest 测试定义，含纯逻辑/多用户相关套件（`users`、`ownership`、`hosts`、`session`、`gateway`、`admin-api`、`capabilities`、`remote-guard`、`remote-web-ui-compat`、`client-bundle`、`settings-panel`、`plugin-entry`、`bridge-list-filter` 等）。`connection`/`api-filter`/`multiuser-e2e` 三个 spec 已在 option A 适配时移除（它们测试的是已删除的 `dsh-host-apiproxy` `/api` 接管）；`dispatch-guard.spec.ts` 覆盖 dispatch-seam 守卫（准入打标、逐用户分发把关、`workspace.follow` 逐帧过滤），`remote-guard.spec.ts` 覆盖 REMOTE 层隔离守卫（含所有权收窄与管理员放行），桥墙（401 + 方法门 + 静默拒绝 + record/filter tee + 供给触发）由 `tests/api-bridge-auth.spec.ts` 覆盖。CI 在 Node 24.22.3 与最新 Node 24.x 上运行全量测试、旧单测冒烟、源码导入检查、构建及已提交产物一致性检查。`node --import tsx/esm tests/runner.mjs` 保留为轻量单测冒烟入口；`node tests/integration-runner.mjs` 直接执行标准网关、多用户登录/初始化/退出和完整插件 HTTP 集成用例。
+`.spec.ts` 文件是标准的 vitest 测试定义，含纯逻辑/多用户相关套件（`users`、`ownership`、`roles`、`visibility`、`hosts`、`session`、`gateway`、`admin-api`、`capabilities`、`remote-guard`、`remote-web-ui-compat`、`client-bundle`、`settings-panel`、`plugin-entry`、`bridge-list-filter` 等）。`connection`/`api-filter`/`multiuser-e2e` 三个 spec 已在 option A 适配时移除（它们测试的是已删除的 `dsh-host-apiproxy` `/api` 接管）；`dispatch-guard.spec.ts` 覆盖 dispatch-seam 守卫（准入打标、逐用户分发把关、`workspace.follow` 逐帧过滤、owner/admin/user 三级），`remote-guard.spec.ts` 覆盖 REMOTE 层隔离守卫（含所有权收窄与管理员放行），桥墙（401 + 方法门 + 静默拒绝 + record/filter tee + 供给触发 + 分级列表收窄）由 `tests/api-bridge-auth.spec.ts` 覆盖，分级管理清单由 `tests/admin-api.spec.ts` 覆盖。CI 在 Node 24.22.3 与最新 Node 24.x 上运行全量测试、旧单测冒烟、源码导入检查、构建及已提交产物一致性检查。`node --import tsx/esm tests/runner.mjs` 保留为轻量单测冒烟入口；`node tests/integration-runner.mjs` 直接执行标准网关、多用户登录/初始化/退出和完整插件 HTTP 集成用例。
 
 ## 项目结构
 
@@ -219,6 +219,7 @@ src/
 │   ├── session.ts    # SessionStore：会话（用户 + 管理员标记）+ TTL 过期
 │   ├── users.ts      # UserStore：用户记录、scrypt 哈希、凭据系统持久化
 │   ├── ownership.ts  # OwnershipIndex: sessionId → 用户名索引（去抖写 JSON 文件）
+│   ├── roles.ts      # RoleIndex：同步 owner/admin/user 缓存（推导、fail-closed）
 │   ├── hosts.ts      # TrustedHosts: 信任主机白名单（去抖 JSON 持久化）
 │   ├── workspace-setting.ts  # 默认用户工作空间 runtime 开关（继承 BooleanSetting）
 │   └── provision.ts  # DefaultWorkspaceProvisioner：按用户沙箱 + registry 工作区 + 种子会话
@@ -226,7 +227,8 @@ src/
 │   ├── capabilities.ts  # 能力发现（deriveCapabilities）+ 读探针分类
 │   ├── remote-guard.ts  # REMOTE 层隔离守卫（wrapRemoteGateway + createRemoteIsolation）
 │   ├── ui-gate.ts    # 按角色的整 UI 门控：过滤下发的 __DSH_BOOT__ 图
-│   └── bridge-list-filter.ts  # owned 会话闭包 + session/workspace.list 响应收窄
+│   ├── visibility.ts # 三级角色推导 + 可见 owner 范围（纯函数）
+│   └── bridge-list-filter.ts  # 可见会话闭包 + session/workspace.list 响应收窄
 ├── seam/             # 第 3 层——DSH 强制 seam
 │   ├── gateway.ts    # fallback 登录墙 + serveStatic + peer-aware 首页渲染
 │   ├── root-route.ts # 在 webserver/request 瀑布上接管 GET/HEAD /

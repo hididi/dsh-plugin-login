@@ -40,7 +40,7 @@ export interface LoginDeps {
    * Create a project workspace under the caller's own directory. Absent when no
    * workspace registry is composed (tests, minimal hosts).
    */
-  createWorkspace?: (username: string, name: string) => Promise<{ path?: string, workspaceId?: string }>
+  createWorkspace?: (username: string, name: string, options?: { pathOnly?: boolean }) => Promise<{ path?: string, workspaceId?: string }>
   /**
    * Fired after a successful login/setup so the role cache learns the account
    * before the session is minted. Best-effort: a refresh failure never fails
@@ -215,9 +215,11 @@ export function createWorkspaceHandler(deps: LoginDeps): WebRoute['handler'] {
       return
     }
     let name = ''
+    let pathOnly = false
     try {
-      const body = JSON.parse(await readBody(req)) as { name?: unknown }
+      const body = JSON.parse(await readBody(req)) as { name?: unknown, pathOnly?: unknown }
       if (typeof body.name === 'string') name = body.name.trim()
+      pathOnly = body.pathOnly === true
     } catch { /* handled by the grammar check */ }
     if (!PROJECT_NAME.test(name)) {
       sendJson(res, 400, {
@@ -227,7 +229,7 @@ export function createWorkspaceHandler(deps: LoginDeps): WebRoute['handler'] {
       return
     }
     try {
-      const created = await deps.createWorkspace(session.user, name)
+      const created = await deps.createWorkspace(session.user, name, { pathOnly })
       sendJson(res, 200, { ok: true, path: created.path, workspaceId: created.workspaceId })
     } catch (error) {
       sendJson(res, 500, {

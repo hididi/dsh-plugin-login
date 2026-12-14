@@ -189,10 +189,18 @@ describe('settings-panel client factory', () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'bob', isAdmin: false }) })
     factory(makeRequire()).apply(ctx)
     await flush()
-    expect(sections).toHaveLength(1)
-    expect(sections[0]!.options.id).toBe('account')
-    expect(sections[0]!.options.label()).toBe('account.nav')
-    const element = (sections[0]!.render as (props: unknown) => unknown)(undefined)
+    const account = sections.find(entry => entry.options.id === 'account')
+    expect(account).toBeDefined()
+    expect(account!.options.label()).toBe('account.nav')
+    // Ordinary accounts also occupy the three directory-flow holes with the
+    // name-only workspace dialog (the native browser may already hold them).
+    const flowNames = sections.map(entry => entry.options.name).filter(Boolean)
+    expect(flowNames).toEqual(expect.arrayContaining([
+      'sidebar.workspaces.directoryFlow',
+      'conversation.hero.workspace.directoryFlow',
+      'workspace.picker.directoryFlow',
+    ]))
+    const element = (account!.render as (props: unknown) => unknown)(undefined)
     expect(element).toBeTypeOf('object')
   })
 
@@ -297,7 +305,7 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'bob', isAdmin: false }) })
     factory(makeRequire()).apply(ctx)
     await flush()
-    expect(sections.map(s => s.options.id)).toEqual(['account'])
+    expect(sections.filter(entry => entry.options.id !== undefined).map(entry => entry.options.id)).toEqual(['account'])
     expect(panels).toHaveLength(0)
     expect(mains).toHaveLength(0)
     const bobTree = deepRender((sections[0]!.render as (p: unknown) => unknown)(undefined))

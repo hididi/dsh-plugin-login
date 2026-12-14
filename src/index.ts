@@ -180,11 +180,14 @@ export function apply(ctx: Context, config: Config): void {
   // B+: ordinary accounts add a project workspace by name under their own
   // directory (they never browse the host filesystem). The directory, the
   // registry row and the starter session all belong to that account.
-  const createProjectWorkspace = async (username: string, name: string): Promise<{ path?: string, workspaceId?: string }> => {
-    const registry = tryGetService<WorkspaceRegistryLike>(ctx, 'workspaceRegistry')
-    if (registry === undefined) throw new Error('workspace registry unavailable')
+  const createProjectWorkspace = async (username: string, name: string, options: { pathOnly?: boolean } = {}): Promise<{ path?: string, workspaceId?: string }> => {
     const dir = join(workspaceRoot, sandboxSegment(username), sandboxSegment(name))
     await mkdir(dir, { recursive: true })
+    // The picker flow only needs the directory: it hands the path back to the
+    // native owner, which registers the workspace and opens its Session.
+    if (options.pathOnly === true) return { path: dir }
+    const registry = tryGetService<WorkspaceRegistryLike>(ctx, 'workspaceRegistry')
+    if (registry === undefined) throw new Error('workspace registry unavailable')
     const workspace = await registry.create(dir, name)
     ownership.record(workspace.id, username)
     const api = createHostSessionApi(ctx)()

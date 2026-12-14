@@ -3010,9 +3010,11 @@ function createWorkspaceHandler(deps) {
       return;
     }
     let name2 = "";
+    let pathOnly = false;
     try {
       const body = JSON.parse(await readBody(req));
       if (typeof body.name === "string") name2 = body.name.trim();
+      pathOnly = body.pathOnly === true;
     } catch {
     }
     if (!PROJECT_NAME.test(name2)) {
@@ -3023,7 +3025,7 @@ function createWorkspaceHandler(deps) {
       return;
     }
     try {
-      const created = await deps.createWorkspace(session.user, name2);
+      const created = await deps.createWorkspace(session.user, name2, { pathOnly });
       sendJson(res, 200, { ok: true, path: created.path, workspaceId: created.workspaceId });
     } catch (error) {
       sendJson(res, 500, {
@@ -4037,11 +4039,12 @@ function apply(ctx, config) {
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
   const gatewayConfig = { ...config, distIndex };
-  const createProjectWorkspace = async (username, name2) => {
-    const registry = tryGetService(ctx, "workspaceRegistry");
-    if (registry === void 0) throw new Error("workspace registry unavailable");
+  const createProjectWorkspace = async (username, name2, options = {}) => {
     const dir = join4(workspaceRoot, sandboxSegment(username), sandboxSegment(name2));
     await mkdir6(dir, { recursive: true });
+    if (options.pathOnly === true) return { path: dir };
+    const registry = tryGetService(ctx, "workspaceRegistry");
+    if (registry === void 0) throw new Error("workspace registry unavailable");
     const workspace = await registry.create(dir, name2);
     ownership.record(workspace.id, username);
     const api = createHostSessionApi(ctx)();

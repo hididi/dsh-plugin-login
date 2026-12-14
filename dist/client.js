@@ -28,10 +28,14 @@ function (require) {
   var Input = primitives.Input
   var Modal = primitives.Modal
   var RiskConfirmation = primitives.RiskConfirmation
+  // Directory-flow holes declared by dsh-client-ui-workspace.
+  var FLOW_HOLES = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow']
 
   // ---- styles (settings-panel design language: 14/22 body, 12/18 caption,
   // 12px-radius outlined cards, --dsw-alias-border-l2 hairlines) ----
   var CSS = `
+.dshlu-flow { display: flex; flex-direction: column; gap: 10px; }
+.dshlu-flowactions { display: flex; justify-content: flex-end; gap: 8px; }
 .dshlu-section { display: flex; flex-direction: column; gap: 12px; max-width: 720px; color: var(--dsw-alias-label-primary); }
 .dshlu-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dshlu-intro { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
@@ -184,6 +188,10 @@ function (require) {
     'project.create': '创建',
     'project.created': '已创建',
     'project.failed': '创建失败',
+    'flow.title': '新建工作区',
+    'flow.hint': '输入文件夹名（字母、数字、- _ .），会建在你的目录下。',
+    'flow.create': '创建并打开',
+    'flow.cancel': '取消',
     'account.logout': '退出登录',
     'col.username': '用户名',
     'col.lastLogin': '最后登录',
@@ -280,6 +288,10 @@ function (require) {
     'project.create': 'Create',
     'project.created': 'Created',
     'project.failed': 'Could not create',
+    'flow.title': 'New workspace',
+    'flow.hint': 'Type a folder name (letters, digits, - _ .); it goes inside your own directory.',
+    'flow.create': 'Create and open',
+    'flow.cancel': 'Cancel',
     'account.logout': 'Log out',
     'col.username': 'Username',
     'col.lastLogin': 'Last login',
@@ -792,6 +804,63 @@ function (require) {
         }),
         h(Button, { variant: 'primary', size: 'sm', type: 'submit', disabled: busy }, t('project.create'))),
       h('p', { className: 'dshlu-notice' + (notice.kind === 'error' ? ' dshlu-notice--error' : notice.kind === 'success' ? ' dshlu-notice--success' : '') }, notice.text))
+  }
+
+
+  /**
+   * Directory-flow occupant for ordinary accounts: instead of browsing the
+   * host filesystem, the picker asks for a folder name and creates it inside
+   * the account's own workspace directory. The native owner registers the
+   * workspace from the path this returns (`onPicked`), exactly like the browse
+   * flow — this only replaces how the path is chosen.
+   */
+  function NamedFolderFlow(props) {
+    var t = props.t
+    var nameState = useState('')
+    var name = nameState[0]
+    var setName = nameState[1]
+    var errState = useState('')
+    var err = errState[0]
+    var setErr = errState[1]
+    var busyState = useState(false)
+    var busy = busyState[0]
+    var setBusy = busyState[1]
+    if (props.open !== true) return null
+    var submit = function (event) {
+      if (event !== undefined && event.preventDefault !== undefined) event.preventDefault()
+      if (busy === true || name.trim() === '') return
+      setBusy(true)
+      setErr('')
+      void api('/api/auth/workspaces', 'POST', { name: name.trim(), pathOnly: true }).then(function (result) {
+        if (result.ok !== true) {
+          setBusy(false)
+          setErr((result.error && result.error.message) || t('project.failed'))
+          return
+        }
+        props.onPicked(result.path)
+      }, function (failure) {
+        setBusy(false)
+        setErr(t('project.failed') + ': ' + (failure instanceof Error ? failure.message : String(failure)))
+      })
+    }
+    return h(Modal, {
+      open: true,
+      onClose: function () { props.onCancel() },
+      title: t('flow.title'),
+      closeLabel: t('flow.cancel'),
+    },
+      h('form', { className: 'dshlu-flow', onSubmit: submit },
+        h('p', { className: 'dshlu-intro' }, t('flow.hint')),
+        h(Input, {
+          placeholder: t('project.name'),
+          value: name,
+          autoComplete: 'off',
+          onChange: function (e) { setName(e.target.value) },
+        }),
+        err !== '' ? h('p', { className: 'dshlu-notice dshlu-notice--error' }, err) : null,
+        h('div', { className: 'dshlu-flowactions' },
+          h(Button, { variant: 'outline', size: 'sm', type: 'button', onClick: function () { props.onCancel() } }, t('flow.cancel')),
+          h(Button, { variant: 'primary', size: 'sm', type: 'submit', disabled: busy || name.trim() === '' }, t('flow.create')))))
   }
 
   function AccountPanel(props) {
@@ -1313,6 +1382,23 @@ function (require) {
               locale: NS,
             }, function () { return h(isAdmin ? UsersPanel : AccountPanel, panelProps('settings')) })
           })
+          if (!isAdmin) {
+            // Replace the host directory browser with a name-only dialog. The
+            // holes are single-occupant: if the browse package already holds
+            // one, registering throws and we simply keep the native picker.
+            for (var holeIndex = 0; holeIndex < FLOW_HOLES.length; holeIndex += 1) {
+              try {
+                var hole = FLOW_HOLES[holeIndex]
+                sub.slots.inject(hole, function (slotName) {
+                  return function () {
+                    return sub.slots.register({ name: slotName, locale: NS }, function (ownerProps) {
+                      return h(NamedFolderFlow, Object.assign({}, ownerProps, { t: t }))
+                    })
+                  }
+                }(hole))
+              } catch (ignored) { /* the native browser keeps the hole */ }
+            }
+          }
           if (!isAdmin) return
           applySidebar()
           return function () {

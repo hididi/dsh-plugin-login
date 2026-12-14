@@ -214,7 +214,7 @@ function (require) {
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
     'filter.nav': '用户筛选',
-    'filter.intro': '选择一个边栏只显示选中的用户；切换后会刷新页面。',
+    'filter.intro': '侧边栏只显示选中的用户；切换后会刷新页面。',
     'sessions.filterBy': '侧边栏只显示：',
     'sessions.filterAll': '全部用户（默认）',
     'sessions.running': '运行中',

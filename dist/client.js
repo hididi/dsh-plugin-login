@@ -1391,7 +1391,7 @@ function (require) {
                 var hole = FLOW_HOLES[holeIndex]
                 sub.slots.inject(hole, function (slotName) {
                   return function () {
-                    return sub.slots.register({ name: slotName, locale: NS }, function (ownerProps) {
+                    return sub.slots.register({ name: slotName, locale: NS, priority: -1 }, function (ownerProps) {
                       return h(NamedFolderFlow, Object.assign({}, ownerProps, { t: t }))
                     })
                   }

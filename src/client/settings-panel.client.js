@@ -756,6 +756,39 @@ function (require) {
       data.error ? h('div', { className: 'dshlu-sidebar-filter-error', role: 'alert' }, data.error) : null) : null)
   }
 
+  /** The compact filter page: one selector, nothing else. */
+  function FilterSelector(props) {
+    var t = props.t
+    var state = useState({ users: [], filter: '', error: '' })
+    var data = state[0]
+    var setData = state[1]
+    useEffect(function () {
+      void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function (body) {
+          setData({
+            users: body && Array.isArray(body.users) ? body.users : [],
+            filter: body && typeof body.filter === 'string' ? body.filter : '',
+            error: '',
+          })
+        }, function (err) { setData({ users: [], filter: '', error: err instanceof Error ? err.message : String(err) }) })
+    }, [])
+    var apply = function (event) {
+      var value = event.target.value
+      void fetch('/api/auth/admin/user-sessions?filter=' + encodeURIComponent(value), { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function () { if (typeof window !== 'undefined') window.location.reload() })
+    }
+    return h('div', { className: 'dshlu-section' },
+      h('h2', { className: 'dshlu-title' }, t('filter.nav')),
+      h('label', { className: 'dshlu-filter' },
+        h('span', null, t('sessions.filterBy')),
+        h('select', { 'data-view-filter': '', value: data.filter, onChange: apply },
+          h('option', { value: '' }, t('sessions.filterAll')),
+          data.users.map(function (user) { return h('option', { key: user.username, value: user.username }, user.username) }))),
+      data.error !== '' ? h('p', { className: 'dshlu-notice dshlu-notice--error' }, data.error) : null)
+  }
+
   function SessionsByUser(props) {
     var t = props.t
     var ctx = props.ctx
@@ -1605,7 +1638,7 @@ function (require) {
               // The row is a navigation entry: without a main seat its click
               // throws `main panel … is not registered`.
               regFilterMain = sub.slots.register({ name: 'main', key: FILTER_PANEL_ID, locale: NS }, function () {
-                return h(SessionsByUser, panelProps('main'))
+                return h(FilterSelector, panelProps('main'))
               })
             }
             if (!visible && regIcon !== undefined) { regIcon(); regIcon = undefined }

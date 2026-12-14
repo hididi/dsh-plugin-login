@@ -1,5 +1,7 @@
 # 发布手册：插件市场收录 + npm 发布
 
+本分支的 GitHub Release 使用已编译的 `dist/`。每次打包前运行 `npm run build`，再运行 `npm pack`，并将生成的 `dist/` 提交到同一版本标签。
+
 > 实战沉淀于 2026-08-21 ~ 08-27 的首次发布（PR [awesome-dsh-plugin#2555](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/2555) + npm `@islibaodong/dsh-login@0.1.0`）。
 > 后续再发新插件、或更新本插件时照此清单走，可避开我们踩过的每一个坑。
 

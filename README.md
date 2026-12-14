@@ -6,23 +6,23 @@ Adds a login page, user accounts, and per-user conversation isolation to the Dee
 
 `dsh-plugin-login` is an independent MIT-licensed fork of [islibaodong/dsh-login v0.3.27](https://github.com/islibaodong/dsh-login/releases/tag/v0.3.27), based on its DeepSeek Harness 0.3.0-rc.1 compatibility work. See [LICENSE](LICENSE) for the upstream copyright and license.
 
-Version 0.1.0 passes the web approval callback from signed-in users to the Harness gateway, which checks that the event stream belongs to the same connection peer.
+This fork passes the web approval callback from signed-in users to the Harness gateway, which checks that the event stream belongs to the same connection peer.
 
 ## Install in DSH Web
 
 If the `web` profile already has `@islibaodong/dsh-login`, back up its data and remove the old package before installing this one. Both packages use the same plugin ID and data directory.
 
-On the DSH host, use a GitHub account with repository access to download the [prebuilt v0.1.0 package](https://github.com/hididi/dsh-plugin-login/releases/tag/v0.1.0). Restart DSH Web after installation.
+On the DSH host, use a GitHub account with repository access to download the [prebuilt v0.1.1 package](https://github.com/hididi/dsh-plugin-login/releases/tag/v0.1.1). Restart DSH Web after installation.
 
 ```sh
-gh release download v0.1.0 --repo hididi/dsh-plugin-login --pattern 'dsh-plugin-login-0.1.0.tgz'
-dsh plugin --profile web add ./dsh-plugin-login-0.1.0.tgz
+gh release download v0.1.1 --repo hididi/dsh-plugin-login --pattern 'dsh-plugin-login-0.1.1.tgz'
+dsh plugin --profile web add ./dsh-plugin-login-0.1.1.tgz
 ```
 
 If Git on the DSH host already has repository credentials, install from the version tag directly. The repository includes the compiled `dist/` entry points.
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/hididi/dsh-plugin-login.git#v0.1.0'
+dsh plugin --profile web add 'git+https://github.com/hididi/dsh-plugin-login.git#v0.1.1'
 ```
 
 Login accounts have separate conversations and workspaces at the application layer. Harness separately controls file effects through its process sandbox. Under `workspace-write`, a tool may still read files visible to the operating-system account running Harness. Give mutually untrusted users separate low-privilege execution environments with explicitly scoped files and credentials. See the [Harness process sandbox](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/sandbox.md).

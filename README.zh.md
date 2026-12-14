@@ -6,23 +6,23 @@
 
 `dsh-plugin-login` 派生自采用 MIT 许可证的 [islibaodong/dsh-login v0.3.27](https://github.com/islibaodong/dsh-login/releases/tag/v0.3.27)，基于该版本对 DeepSeek Harness 0.3.0-rc.1 的适配。原作者版权与许可证见 [LICENSE](LICENSE)。
 
-0.1.0 修复普通用户点击网页审批「允许一次」后反复弹出审批的问题。已登录用户的审批回执交给 Harness 网关处理，由网关核验审批事件流与连接的归属关系。
+此分支修复普通用户点击网页审批「允许一次」后反复弹出审批的问题。已登录用户的审批回执交给 Harness 网关处理，由网关核验审批事件流与连接的归属关系。
 
 ## 安装到 DSH Web
 
 如果 `web` Profile 已安装 `@islibaodong/dsh-login`，先备份插件数据并移除旧包。两个包使用同一插件 ID 和数据目录。
 
-在运行 DSH 的机器上，用有仓库访问权限的 GitHub 账号下载 [v0.1.0 的预构建包](https://github.com/hididi/dsh-plugin-login/releases/tag/v0.1.0)，安装后重启 DSH Web。
+在运行 DSH 的机器上，用有仓库访问权限的 GitHub 账号下载 [v0.1.1 的预构建包](https://github.com/hididi/dsh-plugin-login/releases/tag/v0.1.1)，安装后重启 DSH Web。
 
 ```sh
-gh release download v0.1.0 --repo hididi/dsh-plugin-login --pattern 'dsh-plugin-login-0.1.0.tgz'
-dsh plugin --profile web add ./dsh-plugin-login-0.1.0.tgz
+gh release download v0.1.1 --repo hididi/dsh-plugin-login --pattern 'dsh-plugin-login-0.1.1.tgz'
+dsh plugin --profile web add ./dsh-plugin-login-0.1.1.tgz
 ```
 
 也可以在 Git 已配置仓库访问凭据的机器上从固定标签安装。仓库包含构建后的 `dist/`，可以直接加载。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/hididi/dsh-plugin-login.git#v0.1.0'
+dsh plugin --profile web add 'git+https://github.com/hididi/dsh-plugin-login.git#v0.1.1'
 ```
 
 登录插件在应用层按用户区分会话和工作区。Harness 的进程沙箱单独控制工具对文件的访问。`workspace-write` 限制写入范围，宿主上运行账号能读取的文件仍可能对工具可见。面向互不信任的用户部署时，请用独立的低权限运行环境限制可见文件和凭据。详见 [Harness 进程沙箱](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/sandbox.zh.md)。

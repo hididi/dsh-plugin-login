@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-login",
   "description": "Multi-user authentication gateway plugin for the DSH Web GUI, with per-role whole-UI gating",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hididi/dsh-plugin-login.git"
@@ -22,8 +22,7 @@
     "build:host": "node scripts/build-host.mjs",
     "build:client": "node scripts/build-client.mjs",
     "build": "npm run build:host && npm run build:client",
-    "verify:imports": "node --import tsx/esm scripts/verify-imports.mjs",
-    "prepack": "npm run build"
+    "verify:imports": "node --import tsx/esm scripts/verify-imports.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

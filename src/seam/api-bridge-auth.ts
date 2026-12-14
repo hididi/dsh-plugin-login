@@ -136,6 +136,8 @@ export interface ApiBridgeAuthDeps {
    * listing unfiltered.
    */
   hiddenWorkspaceDirs?: (scope: Visibility) => ReadonlySet<string>
+  /** Admin view filter for a caller (username-keyed; survives token churn). */
+  viewFilterOf?: (username: string) => string | undefined
   /** Load the role cache if it is still empty (boot refresh can lose a race). */
   ensureRoles?: () => Promise<void>
   /** The absolute directory this account is confined to in the directory chooser. */
@@ -325,7 +327,7 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     }
     deps.store.cleanup()
     const user = { username: session.user, isAdmin: session.isAdmin }
-    const viewFilter = session.isAdmin && session.filterUser !== undefined && session.filterUser !== '' ? session.filterUser : undefined
+    const viewFilter = user.isAdmin ? (deps.viewFilterOf?.(user.username) ?? (session.filterUser === undefined ? undefined : session.filterUser)) : undefined
 
     if (deps.ensureRoles !== undefined) await deps.ensureRoles()
     const scope = viewFilter === undefined

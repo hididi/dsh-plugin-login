@@ -141,6 +141,8 @@ export interface DispatchGuardDeps {
    * chooser unclamped, which is the owner's view.
    */
   sandboxRootFor?: (user: PeerUser) => string | undefined
+  /** Admin view filter keyed by the caller's username. */
+  viewFilterOf?: (user: PeerUser) => string | undefined
 }
 
 /** Frame shapes of `workspace.follow` (packages/api/workspace-controller/src/types.ts). */
@@ -199,7 +201,7 @@ export function peerUser(peer: unknown): PeerUser | undefined {
  */
 function withRole(user: PeerUser, deps: DispatchGuardDeps): PeerUser {
   if (user.role !== undefined) return user
-  const filter = user.filterUser
+  const filter = deps.viewFilterOf?.(user) ?? user.filterUser
   const scope = filter !== undefined
     ? { all: false, owners: new Set([filter]), sees: (owner: string | undefined) => owner === filter }
     : deps.visibility?.(user)

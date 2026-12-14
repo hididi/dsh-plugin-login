@@ -155,6 +155,15 @@ export function apply(ctx: Context, config: Config): void {
   // synchronous); every account mutation and login refreshes it again before
   // the new session is minted, so the owner tier is always current. Until the
   // first refresh lands the cache answers "user" for everyone — fail closed.
+  // Admin view filter: username → the account whose resources that admin's
+  // sidebar should show. Keyed by admin name so every seam resolves it without
+  // depending on the login token.
+  const viewFilters = new Map<string, string>()
+  const setViewFilter = (admin: string, target: string | null): void => {
+    if (target === null || target === '') viewFilters.delete(admin)
+    else viewFilters.set(admin, target)
+  }
+  const viewFilterOf = (username: string): string | undefined => viewFilters.get(username)
   const roles = new RoleIndex(users)
   void roles.refresh()
   const refreshRoles = (): Promise<void> => roles.refresh()
@@ -302,6 +311,7 @@ export function apply(ctx: Context, config: Config): void {
     ownership,
     sessionSource: () => createHostSessionSource(ctx),
     onAccountsChanged: refreshRoles,
+    setViewFilter,
     // Each account's default workspace is <workspaceRoot>/<username>; the panel
     // uses its id to switch the sidebar to that account's sessions.
     workspacesByUser: () => {
@@ -429,6 +439,7 @@ export function apply(ctx: Context, config: Config): void {
         visibleOwnedProvider: visibleOwnedProvider,
         hiddenWorkspaceDirs,
         ensureRoles: () => roles.ensureLoaded(),
+        viewFilterOf,
         // Read the account's own directory straight from the filesystem: the
         // gateway round-trip was fragile (a failed invoke returned undefined and
         // the chooser fell back to the host home again).
@@ -483,6 +494,7 @@ export function apply(ctx: Context, config: Config): void {
       // live scope per call, so an owner promotion (or a stale peer tag) can
       // never widen or narrow the enforced set by accident.
       visibility: (user: { username: string; isAdmin: boolean }) => roles.visibilityOf(user.username, user.isAdmin),
+      viewFilterOf: (user: { username: string }) => viewFilterOf(user.username),
       visibleOwnedProvider,
     }
     ctx.inject(['connection', 'typertGateway'], (fork) => {

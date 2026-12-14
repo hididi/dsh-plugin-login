@@ -56,6 +56,8 @@ export interface AdminDeps {
   sessionSource?: () => SessionListSource | undefined
   /** username → that account's provisioned default workspace. Optional. */
   workspacesByUser?: () => ReadonlyArray<{ username: string, workspaceId: string, path: string }>
+  /** Set or clear an admin's view filter (username-keyed). */
+  setViewFilter?: (admin: string, target: string | null) => void
   /** Fired after every mutation that changes accounts, so the role cache follows it. */
   onAccountsChanged?: () => void | Promise<void>
 }
@@ -412,7 +414,8 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
         return sendJson(res, 404, { ok: false, error: { code: 'unknown-user', message: 'unknown user' } })
       }
     }
-    deps.store.setFilterUser(token, username)
+    if (deps.setViewFilter !== undefined) deps.setViewFilter(session.user, username)
+    else deps.store.setFilterUser(token, username)
     return sendJson(res, 200, { ok: true, username })
   } }
 

@@ -493,10 +493,18 @@ function wrapFollowSource(
 ): unknown {
   const user = peerUser(peer)
   if (user === undefined) return source
+  // An admin's explicit view filter wins over the role-derived scope: the
+  // sidebar then shows only the selected account's tree.
+  const filter = deps.viewFilterOf?.(user) ?? user.filterUser
+  try {
+    process.getBuiltinModule('node:fs').appendFileSync('/tmp/dsh-follow.log', JSON.stringify({ user: user.username, isAdmin: user.isAdmin, filter: filter ?? null }) + '\n')
+  } catch { /* diagnostics only */ }
   // Owner (all visible) and legacy admins (no role index) keep the raw stream;
   // a non-owner admin is narrowed exactly like an ordinary user, but over its
   // visible owners set instead of just itself.
-  const scope = deps.visibility?.(user)
+  const scope = filter !== undefined
+    ? { all: false, owners: new Set([filter]), sees: (owner: string | undefined) => owner === filter }
+    : deps.visibility?.(user)
   if (scope === undefined) {
     if (user.isAdmin || user.role === 'owner') return source
     return narrowFollowSource(source, deps, user, new Set([user.username]), warn)

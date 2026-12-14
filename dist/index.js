@@ -2153,7 +2153,12 @@ function guardedIds(args) {
 function wrapFollowSource(source, peer, deps, warn) {
   const user = peerUser(peer);
   if (user === void 0) return source;
-  const scope = deps.visibility?.(user);
+  const filter = deps.viewFilterOf?.(user) ?? user.filterUser;
+  try {
+    process.getBuiltinModule("node:fs").appendFileSync("/tmp/dsh-follow.log", JSON.stringify({ user: user.username, isAdmin: user.isAdmin, filter: filter ?? null }) + "\n");
+  } catch {
+  }
+  const scope = filter !== void 0 ? { all: false, owners: /* @__PURE__ */ new Set([filter]), sees: (owner) => owner === filter } : deps.visibility?.(user);
   if (scope === void 0) {
     if (user.isAdmin || user.role === "owner") return source;
     return narrowFollowSource(source, deps, user, /* @__PURE__ */ new Set([user.username]), warn);

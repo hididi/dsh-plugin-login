@@ -619,10 +619,21 @@ export async function* filterWorkspaceFollowFrames(
     return false
   }
 
-  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => ({
-    ...item,
-    sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
-  })
+  // Filtering to the caller's own account is their full view, not a filter:
+  // keep the workspace rows AND their session lists untouched (the owner's
+  // directories live outside <root>/<account>, so path/ownership narrowing
+  // stripped every session out of them).
+  const selfView = (): boolean => {
+    const target = deps.viewFilterOf?.(user) ?? user.filterUser
+    return target !== undefined && target === user.username
+  }
+  const narrowItem = (item: Record<string, unknown>, owned: ReadonlySet<string>): Record<string, unknown> => {
+    if (selfView()) return item
+    return {
+      ...item,
+      sessionIds: stringList(item.sessionIds).filter(sessionId => ownedHas(owned, sessionId)),
+    }
+  }
 
   const filteredBaseline = (owned: ReadonlySet<string>): WorkspaceFollowFrameLike => {
     const ids = order.length > 0 ? order : [...model.keys()]
@@ -635,8 +646,8 @@ export async function* filterWorkspaceFollowFrames(
       type: 'replace',
       value: {
         items,
-        archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
-        pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
+        archivedSessionIds: selfView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
+        pinnedSessionIds: selfView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
       },
     }
   }
@@ -677,8 +688,8 @@ export async function* filterWorkspaceFollowFrames(
           value: {
             ...baseline,
             items,
-            archivedSessionIds: archived.filter(sessionId => owned.has(sessionId)),
-            pinnedSessionIds: pinned.filter(sessionId => owned.has(sessionId)),
+            archivedSessionIds: selfView() ? archived : archived.filter(sessionId => ownedHas(owned, sessionId)),
+            pinnedSessionIds: selfView() ? pinned : pinned.filter(sessionId => ownedHas(owned, sessionId)),
           },
         }
         break

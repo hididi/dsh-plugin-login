@@ -2214,10 +2214,17 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
     }
     return false;
   };
-  const narrowItem = (item, owned) => ({
-    ...item,
-    sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
-  });
+  const selfView = () => {
+    const target = deps.viewFilterOf?.(user) ?? user.filterUser;
+    return target !== void 0 && target === user.username;
+  };
+  const narrowItem = (item, owned) => {
+    if (selfView()) return item;
+    return {
+      ...item,
+      sessionIds: stringList(item.sessionIds).filter((sessionId) => ownedHas(owned, sessionId))
+    };
+  };
   const filteredBaseline = (owned) => {
     const ids = order.length > 0 ? order : [...model.keys()];
     const items = [];
@@ -2229,8 +2236,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
       type: "replace",
       value: {
         items,
-        archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
-        pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
+        archivedSessionIds: selfView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
+        pinnedSessionIds: selfView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
       }
     };
   };
@@ -2269,8 +2276,8 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
           value: {
             ...baseline,
             items,
-            archivedSessionIds: archived.filter((sessionId) => owned.has(sessionId)),
-            pinnedSessionIds: pinned.filter((sessionId) => owned.has(sessionId))
+            archivedSessionIds: selfView() ? archived : archived.filter((sessionId) => ownedHas(owned, sessionId)),
+            pinnedSessionIds: selfView() ? pinned : pinned.filter((sessionId) => ownedHas(owned, sessionId))
           }
         };
         break;

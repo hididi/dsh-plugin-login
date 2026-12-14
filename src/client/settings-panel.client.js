@@ -40,6 +40,7 @@ function (require) {
 .dshlu-filterbtn { display: inline-flex; align-items: center; }
 .dshlu-popover { min-width: 180px; padding: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); box-shadow: var(--dsw-shadow-lv2); display: flex; flex-direction: column; gap: 4px; }
 .dshlu-pophead { font-size: 12px; color: var(--dsw-alias-label-caption); padding: 2px 6px; }
+.dshlu-poplist { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .dshlu-popitem { text-align: left; padding: 6px 8px; border-radius: 8px; border: none; background: none; color: var(--dsw-alias-label-primary); font-size: 14px; cursor: pointer; }
 .dshlu-popitem:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dshlu-popitem--active { font-weight: 600; }
@@ -561,6 +562,16 @@ function (require) {
       if (typeof event.preventDefault === 'function') event.preventDefault()
       if (typeof event.stopPropagation === 'function') event.stopPropagation()
     }
+    useEffect(function () {
+      if (pop.open !== true || typeof document === 'undefined') return
+      var list = document.querySelector('[data-poplist]')
+      if (list === null || list === undefined) return
+      var current = pop.filter === '' || pop.filter === undefined ? '' : pop.filter
+      var target = list.querySelector('[data-filter-value="' + current + '"]')
+      if (target !== null && target !== undefined && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest' })
+      }
+    }, [pop.open, pop.filter])
     var cancelClose = function () {
       if (timer.current !== null && timer.current !== undefined) {
         clearTimeout(timer.current)
@@ -585,9 +596,12 @@ function (require) {
       void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
         .then(function (res) { return res.json() })
         .then(function (body) {
+          var rawUsers = body && Array.isArray(body.users) ? body.users : []
+          var collator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+          rawUsers.sort(function (a, b) { return collator.compare(String(a.username), String(b.username)) })
           setPop({
             open: true,
-            users: body && Array.isArray(body.users) ? body.users : [],
+            users: rawUsers,
             filter: body && typeof body.filter === 'string' ? body.filter : '',
             x: at.x,
             y: at.y,
@@ -610,6 +624,7 @@ function (require) {
       onMouseLeave: closeSoon,
     },
       h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
+      h('div', { className: 'dshlu-poplist', 'data-poplist': '' },
       h('button', { type: 'button', className: 'dshlu-popitem', 'data-filter-value': '', onClick: pick('') }, t('sessions.filterAll')),
       pop.users.map(function (user) {
         return h('button', {
@@ -619,7 +634,7 @@ function (require) {
           'data-filter-value': user.username,
           onClick: pick(user.username),
         }, user.username)
-      }))
+      })))
     return h('span', {
       className: 'dshlu-filterbtn',
       onClick: open,

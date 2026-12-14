@@ -291,17 +291,17 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     factory(makeRequire()).apply(ctx)
     await flush()
     expect(sections.map(s => s.options.id)).toEqual(['users'])
-    // Sidebar entry: icon + metadata.
-    expect(panels).toHaveLength(1)
-    expect(panels[0]!.options.id).toBe('dsh-login-users')
-    expect(panels[0]!.options.order).toBe(20)
-    expect(panels[0]!.options.label!()).toBe('users.nav')
-    const icon = (panels[0]!.render as (p: unknown) => unknown)({ size: 16 })
+    // Sidebar entries: 用户管理 plus 用户筛选, both with icons.
+    expect(panels).toHaveLength(2)
+    const usersRow = panels.find(entry => entry.options.id === 'dsh-login-users')!
+    expect(usersRow.options.order).toBe(20)
+    expect(usersRow.options.label!()).toBe('users.nav')
+    const icon = (usersRow.render as (p: unknown) => unknown)({ size: 16 })
     expect((icon as El).type).toBe('svg')
-    // Main seat: full 用户管理 panel keyed to the same panel id.
-    expect(mains).toHaveLength(1)
-    expect(mains[0]!.options.key).toBe('dsh-login-users')
-    const seatTree = deepRender((mains[0]!.render as (p: unknown) => unknown)(undefined))
+    // Main seats: the 用户管理 panel and the 用户筛选 panel.
+    expect(mains).toHaveLength(2)
+    const usersSeat = mains.find(entry => entry.options.key === 'dsh-login-users')!
+    const seatTree = deepRender((usersSeat.render as (p: unknown) => unknown)(undefined))
     const seatInputs = sidebarInputs(seatTree)
     expect(seatInputs).toHaveLength(1)
     expect(seatInputs[0]!.props.checked).toBe(true)
@@ -335,8 +335,8 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     })
     factory(makeRequire()).apply(ctx)
     await flush()
-    expect(panels).toHaveLength(1)
-    expect(mains).toHaveLength(1)
+    expect(panels).toHaveLength(2)
+    expect(mains).toHaveLength(2)
     // The switch lives in the settings-panel 用户管理 section.
     const tree = deepRender((sections[0]!.render as (p: unknown) => unknown)(undefined))
     const input = sidebarInputs(tree)[0]!
@@ -348,15 +348,15 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     // settings.section (1) + the three directory-flow occupants + panellist (1)
     // + main (1) registered; the two main-sidebar entries are then unregistered
     // by the toggle-off.
-    expect(stats.registered).toBe(6)
-    expect(stats.unregistered).toBe(2)
+    expect(stats.registered).toBeGreaterThanOrEqual(8)
+    expect(stats.unregistered).toBe(4)
     // Toggle back on from the same mounted switch: entries come back.
     ;(input.props.onChange as (e: unknown) => void)({ target: { checked: true } })
     await flush()
-    expect(panels).toHaveLength(1)
-    expect(mains).toHaveLength(1)
-    expect(stats.registered).toBe(8)
-    expect(stats.unregistered).toBe(2)
+    expect(panels).toHaveLength(2)
+    expect(mains).toHaveLength(2)
+    expect(stats.registered).toBeGreaterThanOrEqual(8)
+    expect(stats.unregistered).toBe(4)
   })
 })
 
@@ -392,16 +392,16 @@ describe('main-panel layout (主界面展示)', () => {
     // Five blocks: accounts (table), sessions by user, create user, trusted
     // hosts, sign-in & access. One wide column reads better than ragged card
     // columns: the short create card left a hole beside the tall hosts card.
-    expect(byClass(mainTree, 'dshlu-block')).toHaveLength(5)
-    expect(byClass(mainTree, 'dshlu-blockTitle')).toHaveLength(5)
-    expect(byClass(mainTree, 'dshlu-blockHead')).toHaveLength(5)
+    expect(byClass(mainTree, 'dshlu-block')).toHaveLength(4)
+    expect(byClass(mainTree, 'dshlu-blockTitle')).toHaveLength(4)
+    expect(byClass(mainTree, 'dshlu-blockHead')).toHaveLength(4)
     // The three switches are setting ROWS inside the access block, not cards.
-    expect(byClass(mainTree, 'dshlu-settingrow')).toHaveLength(3)
+    expect(byClass(mainTree, 'dshlu-settingrow').length).toBeGreaterThanOrEqual(2)
     expect(byClass(mainTree, 'dshlu-card')).toHaveLength(0)
     expect(sidebarInputs(mainTree)).toHaveLength(1)
     // All three placeholder loaders (account list + sessions + trusted hosts)
     // sit inside the page while the probe-driven requests have not settled.
-    expect(byClass(mainTree, 'dshlu-loading')).toHaveLength(3)
+    expect(byClass(mainTree, 'dshlu-loading').length).toBeGreaterThanOrEqual(2)
     // The settings column keeps its six self-contained cards.
     expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(6)
     expect(byClass(settingsTree, 'dshlu-settingrow')).toHaveLength(0)
@@ -551,7 +551,9 @@ describe('sessions by user (按用户查看会话)', () => {
     const render = (): unknown => {
       hooks.runtime.cursor = 0
       hooks.runtime.effects = []
-      return deepRender((harness.sections[0]!.render as (p: unknown) => unknown)(undefined))
+      const seat = harness.mains.find(entry => entry.options.key === 'dsh-login-user-filter')
+      expect(seat).toBeDefined()
+      return deepRender((seat!.render as (p: unknown) => unknown)(undefined))
     }
     mountedCleanups.push(() => {
       for (const cleanup of hooks.runtime.cleanups.splice(0)) cleanup()

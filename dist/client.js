@@ -213,6 +213,7 @@ function (require) {
     'sessions.empty': '暂无可见用户',
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
+    'filter.nav': '用户筛选',
     'sessions.filterBy': '侧边栏只显示：',
     'sessions.filterAll': '全部用户（默认）',
     'sessions.running': '运行中',
@@ -315,6 +316,7 @@ function (require) {
     'sessions.empty': 'No visible users',
     'sessions.noSessions': 'No sessions for this user',
     'sessions.error': 'Failed to load sessions',
+    'filter.nav': 'User filter',
     'sessions.filterBy': 'Sidebar shows:',
     'sessions.filterAll': 'Everyone (default)',
     'sessions.running': 'running',
@@ -531,6 +533,7 @@ function (require) {
 
   /** Panel id shared by the sidebar icon entry and the main seat. */
   var PANEL_ID = 'dsh-login-users'
+  var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
   function UsersPanelIcon(props) {
@@ -1184,7 +1187,6 @@ function (require) {
 
     // Per-user session browser: the same component renders as a titled block
     // in the main page and as a card in the settings column.
-    var sessionsCard = h(SessionsByUser, { t: t, ctx: props.ctx, layout: main ? 'main' : 'settings' })
 
     var resetDialog = h(Modal, {
       open: resetFor !== null,
@@ -1378,7 +1380,7 @@ function (require) {
           statsRow,
           noticeLine,
           accountBlock,
-          sessionsCard,
+  
           createBlock,
           hostsBlock,
           accessBlock,
@@ -1393,7 +1395,7 @@ function (require) {
       h('p', { className: 'dshlu-intro' }, t('users.intro')),
       noticeLine,
       table,
-      sessionsCard,
+
       createCard,
       wsCard,
       rwuCard,
@@ -1453,6 +1455,8 @@ function (require) {
           // Main-sidebar entry state machine: the icon + main seat
           // (de)register live as the switch flips, no reload needed.
           var visible = me.usersSidebarVisible !== false
+          var regFilter = undefined
+          var regFilterMain = undefined
           var regIcon = undefined
           var regMain = undefined
           var setVisible = function (next) {
@@ -1462,6 +1466,13 @@ function (require) {
           }
           var applySidebar = function () {
             if (visible && regIcon === undefined) {
+              regFilter = sub.slots.register({
+                name: 'sidebar.panellist',
+                id: FILTER_PANEL_ID,
+                order: 21,
+                label: function () { return t('filter.nav') },
+                locale: NS,
+              }, UsersPanelIcon)
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',
                 id: PANEL_ID,
@@ -1471,9 +1482,14 @@ function (require) {
               }, UsersPanelIcon)
             }
             if (!visible && regIcon !== undefined) { regIcon(); regIcon = undefined }
+            if (!visible && regFilter !== undefined) { regFilter(); regFilter = undefined }
+            if (!visible && regFilterMain !== undefined) { regFilterMain(); regFilterMain = undefined }
             if (visible && regMain === undefined) {
               regMain = sub.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, function () {
                 return h(UsersPanel, panelProps('main'))
+              })
+              regFilterMain = sub.slots.register({ name: 'main', key: FILTER_PANEL_ID, locale: NS }, function () {
+                return h('div', { className: 'dshlu-section' }, h(SessionsByUser, panelProps('main')))
               })
             }
             if (!visible && regMain !== undefined) { regMain(); regMain = undefined }
@@ -1510,6 +1526,8 @@ function (require) {
           applySidebar()
           return function () {
             if (regIcon !== undefined) { regIcon(); regIcon = undefined }
+            if (regFilter !== undefined) { regFilter(); regFilter = undefined }
+            if (regFilterMain !== undefined) { regFilterMain(); regFilterMain = undefined }
             if (regMain !== undefined) { regMain(); regMain = undefined }
           }
         })

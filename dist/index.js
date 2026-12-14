@@ -4133,6 +4133,15 @@ function apply(ctx, config) {
   const viewFilterOf = (username) => viewFilters.get(username);
   const roles = new RoleIndex(users);
   void roles.refresh();
+  for (const delay of [300, 700, 1500, 3e3]) {
+    const timer = setTimeout(() => {
+      if (roles.snapshot().refreshedAt === 0) void roles.refresh();
+    }, delay);
+    if (typeof timer.unref === "function") {
+      ;
+      timer.unref();
+    }
+  }
   const refreshRoles = () => roles.refresh();
   const ownership = new OwnershipIndex(join4(dataDir, "ownership.json"));
   const hosts = new TrustedHosts(join4(dataDir, "trusted-hosts.json"));

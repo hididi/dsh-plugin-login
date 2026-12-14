@@ -166,6 +166,16 @@ export function apply(ctx: Context, config: Config): void {
   const viewFilterOf = (username: string): string | undefined => viewFilters.get(username)
   const roles = new RoleIndex(users)
   void roles.refresh()
+  // The credential service can still be settling at apply time; keep retrying
+  // briefly so the owner is derived before the first stream is decided.
+  for (const delay of [300, 700, 1500, 3000]) {
+    const timer = setTimeout(() => {
+      if (roles.snapshot().refreshedAt === 0) void roles.refresh()
+    }, delay)
+    if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') {
+      ;(timer as unknown as { unref: () => void }).unref()
+    }
+  }
   const refreshRoles = (): Promise<void> => roles.refresh()
   const ownership = new OwnershipIndex(join(dataDir, 'ownership.json'))
   const hosts = new TrustedHosts(join(dataDir, 'trusted-hosts.json'))

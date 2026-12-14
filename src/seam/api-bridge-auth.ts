@@ -273,6 +273,9 @@ export function createApiBridgeAuth(deps: ApiBridgeAuthDeps): ApiBridgeAuthListe
     if (request.url?.split('?', 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next()
 
     const endpoint = endpointFromUrl(request.url)
+    try {
+      (await import('node:fs')).appendFileSync('/tmp/dsh-tee.log', `req url=${String(request.url)} endpoint=${String(endpoint)} admin=${String(user.isAdmin)} scope=${scope === undefined ? 'undef' : String(scope.all)} hidden=${deps.hiddenWorkspaceDirs === undefined ? 'undef' : 'yes'} root=${String(deps.workspaceRootOf?.(user.username, user.isAdmin))}\n`)
+    } catch {}
     if (endpoint === undefined) return next()
     if (RECORD_METHODS.has(endpoint)) {
       // A created resource is still the admin's own: record it under the

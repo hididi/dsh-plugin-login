@@ -2426,6 +2426,11 @@ function createApiBridgeAuth(deps) {
     }
     if (request.url?.split("?", 1)[0] === `/api/${REMOTE_EVENT_RESULT_ENDPOINT}`) return next();
     const endpoint = endpointFromUrl(request.url);
+    try {
+      (await import("node:fs")).appendFileSync("/tmp/dsh-tee.log", `req url=${String(request.url)} endpoint=${String(endpoint)} admin=${String(user.isAdmin)} scope=${scope === void 0 ? "undef" : String(scope.all)} hidden=${deps.hiddenWorkspaceDirs === void 0 ? "undef" : "yes"} root=${String(deps.workspaceRootOf?.(user.username, user.isAdmin))}
+`);
+    } catch {
+    }
     if (endpoint === void 0) return next();
     if (RECORD_METHODS.has(endpoint)) {
       attachResponseTee(response, {

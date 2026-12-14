@@ -582,8 +582,12 @@ function (require) {
       if (list === null || list === undefined) return
       var current = pop.filter === '' || pop.filter === undefined ? '' : pop.filter
       var target = list.querySelector('[data-filter-value="' + current + '"]')
-      if (target !== null && target !== undefined && typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ block: 'nearest' })
+      if (target !== null && target !== undefined) {
+        // Center the current choice instead of merely revealing it.
+        var listBox = list.getBoundingClientRect()
+        var itemBox = target.getBoundingClientRect()
+        var delta = (itemBox.top - listBox.top) - (list.clientHeight - target.offsetHeight) / 2
+        list.scrollTop = Math.max(0, list.scrollTop + delta)
       }
     }, [pop.open, pop.filter])
     var cancelClose = function () {

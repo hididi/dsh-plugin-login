@@ -2348,9 +2348,6 @@ function createWebIdentity(ctx, store, options = {}) {
 // src/index.ts
 import { mkdir as mkdir6 } from "node:fs/promises";
 
-// src/seam/api-bridge-auth.ts
-import { Readable } from "node:stream";
-
 // src/lib/raw-routes.ts
 var RAW_ROUTES = [
   {
@@ -2474,9 +2471,6 @@ function createApiBridgeAuth(deps) {
     deps.store.cleanup();
     const user = { username: session.user, isAdmin: session.isAdmin };
     const scope = deps.visibility?.(user.username, user.isAdmin);
-    if (request.method === "POST" && scope !== void 0 && !scope.all) {
-      await clampDirectoryRequest2(deps, request, user.username, user.isAdmin);
-    }
     if (request.method !== "POST") {
       const exported = exportedSessionId(request.url);
       if (exported !== void 0 && scope !== void 0) {
@@ -2556,71 +2550,6 @@ function createApiBridgeAuth(deps) {
     }
     return next();
   };
-}
-var CLAMP_BODY_LIMIT_BYTES = 64 * 1024;
-function replayRequestBody(request, body) {
-  const source = Readable.from([body]);
-  const target = request;
-  target[Symbol.asyncIterator] = () => source[Symbol.asyncIterator]();
-  for (const name2 of ["on", "once", "off", "pipe", "read", "resume", "pause", "setEncoding", "destroy"]) {
-    const method = source[name2];
-    if (typeof method === "function") target[name2] = method.bind(source);
-  }
-  target.readable = true;
-  target.readableEnded = false;
-}
-async function clampDirectoryRequest2(deps, request, username, isAdmin) {
-  const endpoint = endpointFromUrl(request.url);
-  if (endpoint !== DIRECTORY_LIST_METHOD && endpoint !== "directoryPicker.createDirectory") return;
-  const root = deps.workspaceRootOf?.(username, isAdmin);
-  if (root === void 0 || root === "") return;
-  const chunks = [];
-  let size = 0;
-  let oversized = false;
-  try {
-    for await (const chunk of request) {
-      const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-      size += piece.length;
-      if (size > CLAMP_BODY_LIMIT_BYTES) {
-        oversized = true;
-        break;
-      }
-      chunks.push(piece);
-    }
-  } catch {
-    return;
-  }
-  const original = Buffer.concat(chunks);
-  if (oversized) {
-    replayRequestBody(request, original);
-    return;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(original.toString("utf8"));
-  } catch {
-    replayRequestBody(request, original);
-    return;
-  }
-  if (typeof parsed !== "object" || parsed === null) {
-    replayRequestBody(request, original);
-    return;
-  }
-  const payload = parsed.payload;
-  if (typeof payload !== "object" || payload === null) {
-    replayRequestBody(request, original);
-    return;
-  }
-  const args = payload.args;
-  const record = typeof args === "object" && args !== null ? args : payload;
-  const path = record.path;
-  const inside = typeof path === "string" && (path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`));
-  if (inside) {
-    replayRequestBody(request, original);
-    return;
-  }
-  record.path = root;
-  replayRequestBody(request, Buffer.from(JSON.stringify(parsed), "utf8"));
 }
 function exportedSessionId(url) {
   if (url === void 0) return void 0;

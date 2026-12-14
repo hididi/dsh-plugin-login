@@ -670,27 +670,6 @@ describe('three-tier visibility (bridge wall)', () => {
     expect(res.status).toBeUndefined()
   })
 
-  it('rewrites a foreign directory path to the caller’s own workspace before dispatch', async () => {
-    const store = new SessionStore(3600)
-    const { token } = store.create('alice', false)
-    const wall = createApiBridgeAuth(unitDeps(store, {
-      visibility: () => ({ all: false, owners: new Set(['alice']), sees: () => false }),
-      workspaceRootOf: () => '/ws/alice',
-    }))
-    const request = fakeRequest(`dsh_session=${token}`, {
-      method: 'POST',
-      url: '/api/directoryPicker/list',
-      body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method: 'directoryPicker/list', payload: { args: { path: '/Users/marcos' } } }),
-    })
-    let forwarded = ''
-    const result = await wall(request as never, fakeResponse() as never, async () => {
-      for await (const chunk of request as unknown as AsyncIterable<string>) forwarded += chunk
-      return 'inner'
-    })
-    expect(result).toBe('inner')
-    expect(JSON.parse(forwarded).payload.args.path).toBe('/ws/alice')
-  })
-
   const workspaceDirs = (): Record<string, string> => ({
     owner: '/ws/owner', 'admin-a': '/ws/admin-a', 'admin-b': '/ws/admin-b',
     alice: '/ws/alice', bob: '/ws/bob',

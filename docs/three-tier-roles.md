@@ -65,3 +65,13 @@ children against the owner of the parent session.
 it (older tests, a deployment that composes the wall directly) keeps the exact
 pre-tier behavior: `isAdmin` bypasses isolation. `src/index.ts` always wires the
 `RoleIndex`, so the shipped plugin runs in tiered mode.
+
+## GET 路由上的归属校验
+
+桥墙只拦截 POST 类 RPC，GET/SSE 走上游自己的围栏。唯一例外是**会话日志导出**
+（`GET …?sessionId=…`）：它把整段会话流出去，所以桥墙现在按调用者的可见范围
+校验该 id——首管理员放行，普通管理员只放行自己与普通用户的会话，普通用户只放行
+自己的；不属于任何人的历史会话（早于归属索引）仍然可读，失败即拒绝。
+
+其他 GET（`/api/file`、插件详情文件）不是用 `sessionId` 寻址的，仍留在上游那道
+围栏内；如果将来上游给它们加上 `sessionId` 查询参数，这里会自动覆盖。

@@ -2193,6 +2193,7 @@ async function* filterWorkspaceFollowFrames(source, deps, user, visibleOwners = 
   const stringList = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
   const ownsWorkspace = (item, owned) => {
     const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser;
+    if (filterTarget !== void 0 && deps.isOwner?.(filterTarget) === true) return true;
     if (filterTarget !== void 0) {
       const root = deps.rootForUser?.(filterTarget);
       if (root !== void 0 && root !== "") {

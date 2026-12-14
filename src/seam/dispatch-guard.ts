@@ -594,6 +594,7 @@ export async function* filterWorkspaceFollowFrames(
     // path is that account's directory — ownership records alone let an
     // unattributed/blank Session drag a foreign workspace into the tree.
     const filterTarget = deps.viewFilterOf?.(user) ?? user.filterUser
+    if (filterTarget !== undefined && deps.isOwner?.(filterTarget) === true) return true
     if (filterTarget !== undefined) {
       const root = deps.rootForUser?.(filterTarget)
       if (root !== undefined && root !== '') {

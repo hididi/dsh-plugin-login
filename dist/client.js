@@ -565,8 +565,10 @@ function (require) {
         if (typeof event.stopPropagation === 'function') event.stopPropagation()
       }
     }
+    var hoverTimer = null
     var open = function (event) {
       stop(event)
+      if (hoverTimer !== null) { clearTimeout(hoverTimer); hoverTimer = null }
       var rect = event !== null && event !== undefined && event.currentTarget !== undefined
         ? event.currentTarget.getBoundingClientRect()
         : { left: 16, bottom: 120 }
@@ -595,6 +597,8 @@ function (require) {
       className: 'dshlu-popover',
       style: { position: 'fixed', left: String(pop.x) + 'px', top: String(pop.y) + 'px', zIndex: 60 },
       onClick: stop,
+      onMouseEnter: keepOpen,
+      onMouseLeave: scheduleClose,
     },
       h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
       h('button', { type: 'button', className: 'dshlu-popitem', 'data-filter-value': '', onClick: pick('') }, t('sessions.filterAll')),
@@ -608,7 +612,26 @@ function (require) {
         }, user.username)
       }),
       h('button', { type: 'button', className: 'dshlu-popclose', onClick: close }, t('flow.cancel')))
-    return h('span', { className: 'dshlu-filterbtn', onClick: open, role: 'button', tabIndex: 0, 'aria-label': t('filter.nav') },
+    var keepOpen = function (event) {
+      stop(event)
+      if (hoverTimer !== null) { clearTimeout(hoverTimer); hoverTimer = null }
+    }
+    var scheduleClose = function (event) {
+      stop(event)
+      if (hoverTimer !== null) clearTimeout(hoverTimer)
+      hoverTimer = setTimeout(function () {
+        setPop({ open: false, users: pop.users, filter: pop.filter, x: pop.x, y: pop.y })
+      }, 220)
+    }
+    return h('span', {
+      className: 'dshlu-filterbtn',
+      onClick: open,
+      onMouseEnter: open,
+      onMouseLeave: scheduleClose,
+      role: 'button',
+      tabIndex: 0,
+      'aria-label': t('filter.nav'),
+    },
       h('svg', {
         width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
         stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',

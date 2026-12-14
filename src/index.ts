@@ -93,7 +93,17 @@ interface FallbackHost {
  * @returns the disposer releasing the seat.
  */
 function registerGatewayFallback(webServer: FallbackHost, handler: WebRoute['handler'], store: SessionStore, identity: WebIdentity): () => void {
-  const seat = webServer.registerFallback(handler)
+  // Another row may already own the fallback seat: DSH 0.3.0's web-runtime row
+  // claims it unless this bundle's patch disables that row. Taking the seat is
+  // only how dsh-login serves the shell itself — the login page and the `/`
+  // gate are a named route and a request-waterfall listener, so they keep
+  // working either way. Skip instead of aborting activation.
+  let seat: () => void
+  try {
+    seat = webServer.registerFallback(handler)
+  } catch {
+    return () => {}
+  }
   const retained = webServer.fallback
   const normalized = typeof retained === 'object' && retained !== null && (retained as { handler?: unknown }).handler === handler
   if (!normalized) return seat

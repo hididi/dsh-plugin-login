@@ -3915,7 +3915,13 @@ function composeDshLoginGuard(ctx, gateway) {
 var name = "dsh-login";
 var inject = ["webServer", "credentials"];
 function registerGatewayFallback(webServer, handler, store, identity) {
-  const seat = webServer.registerFallback(handler);
+  let seat;
+  try {
+    seat = webServer.registerFallback(handler);
+  } catch {
+    return () => {
+    };
+  }
   const retained = webServer.fallback;
   const normalized = typeof retained === "object" && retained !== null && retained.handler === handler;
   if (!normalized) return seat;

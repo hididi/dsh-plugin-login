@@ -3859,32 +3859,9 @@ function printWebUrl(ctx, runtime) {
   else void settled.then(() => print(), () => {
   });
 }
-function advertisedUrl(ctx) {
-  const webServer = ctx.get("webServer");
-  if (webServer === void 0) return "";
-  const origin = webServer;
-  if (typeof origin.getOrigin === "function") {
-    try {
-      return origin.getOrigin();
-    } catch {
-    }
-  }
-  return `http://${urlHost(webServer.host)}:${String(webServer.port)}`;
-}
 function provideWebRuntime(ctx, trustedHosts) {
   const runtime = resolveLanTrust(ctx.webServer.host, trustedHosts);
   ctx.provide("webRuntime", runtime);
-  let webAppPresent = false;
-  try {
-    webAppPresent = ctx.get("webApp") !== void 0;
-  } catch {
-  }
-  if (!webAppPresent) {
-    try {
-      ctx.provide("webApp", { getAdvertisedUrl: () => advertisedUrl(ctx) });
-    } catch {
-    }
-  }
   printWebUrl(ctx, runtime);
   const shellEnv = ctx.get("shellEnv");
   if (shellEnv !== void 0) {

@@ -280,7 +280,15 @@ export function apply(ctx: Context, config: Config): void {
   // index render needs it). rc.5 stores the bare handler with no auth concept,
   // so the seat is chosen by probing what the server retained.
   ctx.effect(
-    () => registerGatewayFallback(ctx.webServer as unknown as FallbackHost, gatewayHandler, store, identity),
+    () => (config.takeOverWebRuntime
+      // With the takeover the shipped web-runtime row is disabled by this
+      // bundle's patch, so the fallback seat is free and we serve the SPA
+      // ourselves. Without it that row owns the seat already — claiming it
+      // again aborts activation with `webserver: fallback already registered`
+      // (DSH 0.3.0 layout), so the shipped runtime keeps serving the shell and
+      // this plugin only answers its own routes and the `/` gate.
+      ? registerGatewayFallback(ctx.webServer as unknown as FallbackHost, gatewayHandler, store, identity)
+      : () => {}),
     'dsh-login: gateway fallback',
   )
 

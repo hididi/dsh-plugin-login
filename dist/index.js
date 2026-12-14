@@ -4026,7 +4026,8 @@ function apply(ctx, config) {
   const bootCompat = applyWithRetry(remoteWebUiCompat, remoteWebUiSetting.get(), config.remoteWebUiPublicBaseUrl);
   void bootCompat;
   ctx.effect(
-    () => registerGatewayFallback(ctx.webServer, gatewayHandler, store, identity),
+    () => config.takeOverWebRuntime ? registerGatewayFallback(ctx.webServer, gatewayHandler, store, identity) : () => {
+    },
     "dsh-login: gateway fallback"
   );
   ctx.effect(

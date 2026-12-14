@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+node_modules/
+
+# ---------------------------------------------------------------------------
+# Build output
+# ---------------------------------------------------------------------------
+lib/
+*.tsbuildinfo
+
+# dist/ is INTENTIONALLY COMMITTED: CI rebuilds the bundles and runs
+# `git diff --exit-code -- dist/` as a freshness gate, and `npm pack`
+# ships dist/. Do not add a dist/ ignore rule here.
+_syspath_backup*
+esbuild-*
+test-esbuild*
+test-execfile*
+test-ts.ts
+
+# ---------------------------------------------------------------------------
+# npm tooling caches / tarballs
+# ---------------------------------------------------------------------------
+.npm-cache/
+.npm-cache-watch/
+*.tgz
+npm-debug.log*
+
+# ---------------------------------------------------------------------------
+# Test / coverage output
+# ---------------------------------------------------------------------------
+coverage/
+
+# ---------------------------------------------------------------------------
+# Scratch / ad-hoc files (local only)
+# ---------------------------------------------------------------------------
+/tmp/
+/.tmp-*/
+.tmp-*/
+/-w
+/preview-*.html
+*.tmp
+*.log
+*.har
+
+# ---------------------------------------------------------------------------
+# Secrets and local env files
+# ---------------------------------------------------------------------------
+/.env
+/.env.*
+!/.env.example
+/.npmrc
+/.yarnrc
+/tokens.txt
+/npm_recovery_codes.txt
+
+# ---------------------------------------------------------------------------
+# Editor / agent tooling config (local, not part of the package source)
+# .claude/rules/ is deliberately tracked as shared project memory.
+# ---------------------------------------------------------------------------
+/.idea/
+/.vscode/
+/.clinerules
+/.cursorrules
+/.roomodes
+/.windsurfrules
+/CLAUDE.md
+/CONVENTIONS.md
+/.superpowers/
+/.claude/settings.json
+/.claude/settings.local.json
+/.claude/hooks/
+/.github/copilot-instructions.md
+
+# ---------------------------------------------------------------------------
+# OS junk
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini

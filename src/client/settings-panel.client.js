@@ -37,6 +37,12 @@ function (require) {
   var CSS = `
 .dshlu-flow { display: flex; flex-direction: column; gap: 10px; }
 .dshlu-flowactions { display: flex; justify-content: flex-end; gap: 8px; }
+.dshlu-filterbtn { display: inline-flex; align-items: center; }
+.dshlu-popover { min-width: 180px; padding: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); box-shadow: var(--dsw-shadow-lv2); display: flex; flex-direction: column; gap: 4px; }
+.dshlu-pophead { font-size: 12px; color: var(--dsw-alias-label-caption); padding: 2px 6px; }
+.dshlu-popitem { text-align: left; padding: 6px 8px; border-radius: 8px; border: none; background: none; color: var(--dsw-alias-label-primary); font-size: 14px; cursor: pointer; }
+.dshlu-popitem:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshlu-popitem--active { font-weight: 600; }
 .dshlu-section { display: flex; flex-direction: column; gap: 12px; max-width: 720px; color: var(--dsw-alias-label-primary); }
 .dshlu-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dshlu-intro { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
@@ -538,14 +544,97 @@ function (require) {
   var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
-  /** Funnel glyph for the 会话筛选 row (filtering, not account management). */
+  /**
+   * 会话筛选 row: the funnel opens a small account list on hover/click. The
+   * click is stopped so the navigation row never switches the main page; the
+   * registration, its seat and every filtering rule stay untouched.
+   */
   function FilterGlyph(props) {
     var size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 16
-    return h('svg', {
-      width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
-      stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
-      'aria-hidden': 'true',
-    }, h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' }))
+    var t = props !== null && props !== undefined && typeof props.t === 'function' ? props.t : function (key) { return key }
+    var state = useState({ open: false, users: [], filter: '', x: 0, y: 0 })
+    var pop = state[0]
+    var setPop = state[1]
+    var timer = useRef(null)
+    var stop = function (event) {
+      if (event === null || event === undefined) return
+      if (typeof event.preventDefault === 'function') event.preventDefault()
+      if (typeof event.stopPropagation === 'function') event.stopPropagation()
+    }
+    var cancelClose = function () {
+      if (timer.current !== null && timer.current !== undefined) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+    }
+    var closeSoon = function (event) {
+      stop(event)
+      cancelClose()
+      timer.current = setTimeout(function () {
+        setPop({ open: false, users: [], filter: '', x: 0, y: 0 })
+      }, 220)
+    }
+    var open = function (event) {
+      stop(event)
+      cancelClose()
+      var rect = event !== null && event !== undefined && event.currentTarget !== undefined && typeof event.currentTarget.getBoundingClientRect === 'function'
+        ? event.currentTarget.getBoundingClientRect()
+        : { left: 16, bottom: 120 }
+      var at = { x: rect.left + 8, y: rect.bottom + 8 }
+      setPop({ open: true, users: pop.users, filter: pop.filter, x: at.x, y: at.y })
+      void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
+        .then(function (res) { return res.json() })
+        .then(function (body) {
+          setPop({
+            open: true,
+            users: body && Array.isArray(body.users) ? body.users : [],
+            filter: body && typeof body.filter === 'string' ? body.filter : '',
+            x: at.x,
+            y: at.y,
+          })
+        }, function () { /* keep what we have */ })
+    }
+    var pick = function (value) {
+      return function (event) {
+        stop(event)
+        void fetch('/api/auth/admin/user-sessions?filter=' + encodeURIComponent(value), { signal: AbortSignal.timeout(15000) })
+          .then(function (res) { return res.json() })
+          .then(function () { if (typeof window !== 'undefined') window.location.reload() })
+      }
+    }
+    var menu = !pop.open ? null : h('div', {
+      className: 'dshlu-popover',
+      style: { position: 'fixed', left: String(pop.x) + 'px', top: String(pop.y) + 'px', zIndex: 60 },
+      onClick: stop,
+      onMouseEnter: function (event) { stop(event); cancelClose() },
+      onMouseLeave: closeSoon,
+    },
+      h('div', { className: 'dshlu-pophead' }, t('sessions.filterBy')),
+      h('button', { type: 'button', className: 'dshlu-popitem', 'data-filter-value': '', onClick: pick('') }, t('sessions.filterAll')),
+      pop.users.map(function (user) {
+        return h('button', {
+          key: user.username,
+          type: 'button',
+          className: 'dshlu-popitem' + (pop.filter === user.username ? ' dshlu-popitem--active' : ''),
+          'data-filter-value': user.username,
+          onClick: pick(user.username),
+        }, user.username)
+      }))
+    return h('span', {
+      className: 'dshlu-filterbtn',
+      onClick: open,
+      onMouseEnter: open,
+      onMouseLeave: closeSoon,
+      role: 'button',
+      tabIndex: 0,
+      'aria-label': t('filter.nav'),
+    },
+      h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      }, h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' })),
+      menu)
   }
 
   function UsersPanelIcon(props) {
@@ -1529,7 +1618,7 @@ function (require) {
                 order: 21,
                 label: function () { return t('filter.nav') },
                 locale: NS,
-              }, FilterGlyph)
+              }, function (slotProps) { return h(FilterGlyph, Object.assign({}, slotProps, { t: t })) })
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',
                 id: PANEL_ID,

@@ -35,6 +35,9 @@ function (require) {
   // ---- styles (settings-panel design language: 14/22 body, 12/18 caption,
   // 12px-radius outlined cards, --dsw-alias-border-l2 hairlines) ----
   var CSS = `
+.dshlu-sidebar-filter { display: flex; align-items: center; gap: 8px; padding: 5px 10px; color: var(--dsw-alias-label-secondary); }
+.dshlu-sidebar-filter select { min-width: 0; flex: 1; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 4px; background: transparent; color: inherit; font: inherit; }
+.dshlu-sidebar-filter-error { padding: 0 10px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .dshlu-flow { display: flex; flex-direction: column; gap: 10px; }
 .dshlu-flowactions { display: flex; justify-content: flex-end; gap: 8px; }
 .dshlu-section { display: flex; flex-direction: column; gap: 12px; max-width: 720px; color: var(--dsw-alias-label-primary); }
@@ -213,7 +216,7 @@ function (require) {
     'sessions.empty': '暂无可见用户',
     'sessions.noSessions': '该用户暂无会话',
     'sessions.error': '加载会话失败',
-    'filter.nav': '用户筛选',
+    'filter.nav': '会话筛选',
     'filter.intro': '侧边栏只显示选中的用户；切换后会刷新页面。',
     'sessions.filterBy': '侧边栏只显示：',
     'sessions.filterAll': '全部用户（默认）',
@@ -317,7 +320,7 @@ function (require) {
     'sessions.empty': 'No visible users',
     'sessions.noSessions': 'No sessions for this user',
     'sessions.error': 'Failed to load sessions',
-    'filter.nav': 'User filter',
+    'filter.nav': 'Session filter',
     'filter.intro': 'The sidebar shows only the selected account; switching reloads the page.',
     'sessions.filterBy': 'Sidebar shows:',
     'sessions.filterAll': 'Everyone (default)',
@@ -538,6 +541,17 @@ function (require) {
   var FILTER_PANEL_ID = 'dsh-login-user-filter'
 
   /** Sidebar icon for the 用户管理 panel entry (two-person glyph, theme-following). */
+  /** Funnel + list: the session-filter row (not account management). */
+  function FilterPanelIcon(props) {
+    var size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 16
+    return h('svg', {
+      width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+      stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    },
+      h('path', { d: 'M2.5 3.5h11l-4.2 5v4.2l-2.6 1.3V8.5z' }))
+  }
+
   function UsersPanelIcon(props) {
     var size = props && props.size ? props.size : 16
     return h('svg', {
@@ -647,41 +661,34 @@ function (require) {
     }
   }
 
-  /** Compact 用户筛选 panel: one selector, no session lists. */
-  function FilterPanel(props) {
-    var t = props.t
+  /** Inline session filter. */
+  function SidebarFilter(props) {
     var state = useState({ users: [], filter: '', error: '' })
     var data = state[0]
     var setData = state[1]
-    var refresh = useCallback(function () {
+    useEffect(function () {
+      var live = true
       void fetch('/api/auth/admin/user-sessions', { signal: AbortSignal.timeout(15000) })
-        .then(function (res) { return res.json() })
+        .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json() })
         .then(function (body) {
-          var users = body && Array.isArray(body.users) ? body.users : []
-          var filter = body && typeof body.filter === 'string' ? body.filter : ''
-          setData({ users: users, filter: filter, error: body && body.ok === false ? (body.error && body.error.message) || '' : '' })
-        }, function (err) { setData({ users: [], filter: '', error: err instanceof Error ? err.message : String(err) }) })
+          if (live) setData({ users: Array.isArray(body.users) ? body.users : [], filter: typeof body.filter === 'string' ? body.filter : '', error: '' })
+        }, function (err) { if (live) setData({ users: [], filter: '', error: String(err) }) })
+      return function () { live = false }
     }, [])
-    useEffect(function () { refresh() }, [refresh])
     var apply = function (value) {
       void fetch('/api/auth/admin/user-sessions?filter=' + encodeURIComponent(value), { signal: AbortSignal.timeout(15000) })
-        .then(function (res) { return res.json() })
-        .then(function () { if (typeof window !== 'undefined') window.location.reload() },
-          function (err) { setData({ users: data.users, filter: data.filter, error: err instanceof Error ? err.message : String(err) }) })
+        .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json() })
+        .then(function () { window.location.reload() }, function (err) { setData({ users: data.users, filter: data.filter, error: String(err) }) })
     }
-    return h('div', { className: 'dshlu-section' },
-      h('h2', { className: 'dshlu-title' }, t('sessions.title')),
-      h('p', { className: 'dshlu-intro' }, t('filter.intro')),
-      h('label', { className: 'dshlu-filter' },
-        h('span', null, t('sessions.filterBy')),
-        h('select', {
-          'data-view-filter': '',
-          value: data.filter,
-          onChange: function (e) { apply(e.target.value) },
-        },
-          h('option', { value: '' }, t('sessions.filterAll')),
+    return h(React.Fragment, null, props.children, props.wide ? h('div', null,
+      h('label', { className: 'dshlu-sidebar-filter' },
+        h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+          h('path', { d: 'M4 5h16l-6 7v6l-4 2v-8z' })),
+        h('span', null, props.t('filter.nav')),
+        h('select', { 'data-view-filter': '', 'aria-label': props.t('filter.nav'), value: data.filter, onChange: function (e) { apply(e.target.value) } },
+          h('option', { value: '' }, props.t('sessions.filterAll')),
           data.users.map(function (user) { return h('option', { key: user.username, value: user.username }, user.username) }))),
-      data.error !== '' ? h('p', { className: 'dshlu-notice dshlu-notice--error' }, data.error) : null)
+      data.error ? h('div', { className: 'dshlu-sidebar-filter-error', role: 'alert' }, data.error) : null) : null)
   }
 
   function SessionsByUser(props) {
@@ -1513,13 +1520,9 @@ function (require) {
           }
           var applySidebar = function () {
             if (visible && regIcon === undefined) {
-              regFilter = sub.slots.register({
-                name: 'sidebar.panellist',
-                id: FILTER_PANEL_ID,
-                order: 21,
-                label: function () { return t('filter.nav') },
-                locale: NS,
-              }, UsersPanelIcon)
+              regFilter = sub.slots.register({ name: 'sidebar.session.action', locale: NS }, function (ownerProps) {
+                return h(SidebarFilter, Object.assign({}, ownerProps, { t: t }))
+              })
               regIcon = sub.slots.register({
                 name: 'sidebar.panellist',
                 id: PANEL_ID,
@@ -1535,9 +1538,7 @@ function (require) {
               regMain = sub.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, function () {
                 return h(UsersPanel, panelProps('main'))
               })
-              regFilterMain = sub.slots.register({ name: 'main', key: FILTER_PANEL_ID, locale: NS }, function () {
-                return h(FilterPanel, panelProps('main'))
-              })
+
             }
             if (!visible && regMain !== undefined) { regMain(); regMain = undefined }
           }

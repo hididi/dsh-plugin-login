@@ -58,6 +58,7 @@ function makeCtx(options: {
   const flows: SlotEntry[] = []
   const panels: SlotEntry[] = []
   const mains: SlotEntry[] = []
+  const filters: SlotEntry[] = []
   const disposers: Array<() => void> = []
   const stats = { registered: 0, unregistered: 0 }
   const base = {
@@ -86,7 +87,9 @@ function makeCtx(options: {
       },
       register: (options: SlotEntry['options'], render: unknown) => {
         const entry = { options, render } as unknown as SlotEntry
-        const bucket = options.name === 'main'
+        const bucket = options.name === 'sidebar.session.action'
+          ? filters
+          : options.name === 'main'
           ? mains
           : options.name === 'sidebar.panellist'
             ? panels
@@ -114,7 +117,7 @@ function makeCtx(options: {
       return Promise.resolve()
     },
   }
-  return { ctx, sections, flows, panels, mains, stats, disposers }
+  return { ctx, sections, flows, panels, mains, filters, stats, disposers }
 }
 
 const fetchMock = vi.fn()
@@ -271,7 +274,7 @@ function textOf(node: unknown): string {
 
 describe('sidebar visibility toggle (侧边栏显示)', () => {
   it('hides the main-sidebar 用户管理 entry while the settings section stays put', async () => {
-    const { ctx, sections, panels, mains } = makeCtx()
+    const { ctx, sections, panels, mains, filters } = makeCtx()
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'root', isAdmin: true, usersSidebarVisible: false }) })
     factory(makeRequire()).apply(ctx)
@@ -285,21 +288,24 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
   })
 
   it('registers the main-sidebar 用户管理 panel for admins by default', async () => {
-    const { ctx, sections, panels, mains } = makeCtx()
+    const { ctx, sections, panels, mains, filters } = makeCtx()
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'root', isAdmin: true }) })
     factory(makeRequire()).apply(ctx)
     await flush()
     expect(sections.map(s => s.options.id)).toEqual(['users'])
-    // Sidebar entries: 用户管理 plus 用户筛选, both with icons.
-    expect(panels).toHaveLength(2)
+    // User management is a panel; filtering is an inline sidebar control.
+    expect(panels).toHaveLength(1)
+    expect(filters).toHaveLength(1)
+    const filterTree = deepRender(filters[0]!.render({ wide: true, children: null }))
+    expect(collect(filterTree, el => el.type === 'select' && el.props['data-view-filter'] === '')).toHaveLength(1)
     const usersRow = panels.find(entry => entry.options.id === 'dsh-login-users')!
     expect(usersRow.options.order).toBe(20)
     expect(usersRow.options.label!()).toBe('users.nav')
     const icon = (usersRow.render as (p: unknown) => unknown)({ size: 16 })
     expect((icon as El).type).toBe('svg')
-    // Main seats: the 用户管理 panel and the 用户筛选 panel.
-    expect(mains).toHaveLength(2)
+    // The filter no longer opens a main panel.
+    expect(mains).toHaveLength(1)
     const usersSeat = mains.find(entry => entry.options.key === 'dsh-login-users')!
     const seatTree = deepRender((usersSeat.render as (p: unknown) => unknown)(undefined))
     const seatInputs = sidebarInputs(seatTree)
@@ -308,7 +314,7 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
   })
 
   it('never registers the main-sidebar entry or the switch for ordinary users', async () => {
-    const { ctx, sections, panels, mains } = makeCtx()
+    const { ctx, sections, panels, mains, filters } = makeCtx()
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ username: 'bob', isAdmin: false }) })
     factory(makeRequire()).apply(ctx)
@@ -335,8 +341,8 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     })
     factory(makeRequire()).apply(ctx)
     await flush()
-    expect(panels).toHaveLength(2)
-    expect(mains).toHaveLength(2)
+    expect(panels).toHaveLength(1)
+    expect(mains).toHaveLength(1)
     // The switch lives in the settings-panel 用户管理 section.
     const tree = deepRender((sections[0]!.render as (p: unknown) => unknown)(undefined))
     const input = sidebarInputs(tree)[0]!
@@ -348,15 +354,15 @@ describe('sidebar visibility toggle (侧边栏显示)', () => {
     // settings.section (1) + the three directory-flow occupants + panellist (1)
     // + main (1) registered; the two main-sidebar entries are then unregistered
     // by the toggle-off.
-    expect(stats.registered).toBeGreaterThanOrEqual(8)
-    expect(stats.unregistered).toBe(4)
+    expect(stats.registered).toBeGreaterThanOrEqual(7)
+    expect(stats.unregistered).toBe(3)
     // Toggle back on from the same mounted switch: entries come back.
     ;(input.props.onChange as (e: unknown) => void)({ target: { checked: true } })
     await flush()
-    expect(panels).toHaveLength(2)
-    expect(mains).toHaveLength(2)
-    expect(stats.registered).toBeGreaterThanOrEqual(8)
-    expect(stats.unregistered).toBe(4)
+    expect(panels).toHaveLength(1)
+    expect(mains).toHaveLength(1)
+    expect(stats.registered).toBeGreaterThanOrEqual(7)
+    expect(stats.unregistered).toBe(3)
   })
 })
 
